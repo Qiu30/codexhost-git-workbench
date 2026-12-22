@@ -34,6 +34,8 @@ import {
   WrapText,
   Pilcrow,
   Settings2,
+  GitBranchPlus,
+  CloudDownload,
 } from "lucide";
 
 const icons = {
@@ -71,6 +73,8 @@ const icons = {
   WrapText,
   Pilcrow,
   Settings2,
+  GitBranchPlus,
+  CloudDownload,
 };
 
 export function icon(name, size = 15) {
@@ -152,7 +156,18 @@ export function layout() {
       <button class="gw-toggle" data-act="toggle">${icon("GitBranch", 16)} Git</button>
       <button class="gw-tab" data-act="history" aria-pressed="true">提交历史</button>
       <button class="gw-tab" data-act="changes" aria-pressed="false">本地变更<small class="gw-number"></small></button>
-      <strong class="gw-repo"></strong><span class="gw-head"></span>
+      <strong class="gw-repo"></strong>
+      <div class="gw-sync" hidden>
+        <button data-act="branches" title="切换分支与同步">${icon("GitBranch", 14)}<span class="gw-head"></span>${icon("ChevronDown", 12)}</button>
+        <button data-act="ahead" hidden></button><button data-act="behind" hidden></button>
+        <div class="gw-actions">
+          ${button("create", "GitBranchPlus", "新建并切换分支")}
+          <button data-act="fetch" title="抓取远程更新">${icon("CloudDownload")}<span>Fetch</span></button>
+          <button data-act="pull" title="仅快进拉取">${icon("ArrowDown")}<span>Pull</span></button>
+          <button data-act="push" title="预览并推送">${icon("ArrowUp")}<span>Push</span></button>
+        </div>
+        <span class="gw-busy" role="status" hidden></span>
+      </div>
       <div class="gr-bar">
         ${button("back", "ArrowLeft", "后退 (Alt+←)")}${button("forward", "ArrowRight", "前进 (Alt+→)")}
         ${button("tree", "PanelLeft", "显示或隐藏文件树")}
@@ -166,6 +181,15 @@ export function layout() {
       ${button("refresh", "RefreshCw", "刷新仓库")}${button("maximize", "Maximize2", "最大化")}
       ${button("tree-options", "Settings2", "文件树显示选项")}${button("fold", "ChevronDown", "收起工作台")}
     </header>
+    <div class="gw-branch-menu" popover="auto"></div>
+    <dialog class="gw-command" aria-labelledby="gw-command-title">
+      <form>
+        <strong id="gw-command-title"></strong>
+        <div class="gw-command-body"></div>
+        <div class="gw-warning" role="alert" hidden></div>
+        <footer><button type="button">取消</button><button type="submit"></button></footer>
+      </form>
+    </dialog>
     <div class="gw-options" popover="auto">
       <label><input type="checkbox" name="compact">紧凑目录</label>
       <label><input type="checkbox" name="showStats">显示增删行数</label>

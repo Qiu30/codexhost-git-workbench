@@ -2,10 +2,10 @@
   "manifestVersion": 2,
   "id": "git-workbench",
   "name": { "en": "Git Workbench", "zh-CN": "Git 工作台" },
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": {
-    "en": "Browse Git history and preview local changes. Double-click a file to review its diff in the bottom panel with mouse back and forward navigation.",
-    "zh-CN": "浏览 Git 历史，单击本地文件预览差异，双击变更文件在底部面板查看 Diff，支持鼠标侧键后退和前进。"
+    "en": "Explore Git history and diffs, create or switch branches, fetch, fast-forward and preview commits before pushing.",
+    "zh-CN": "在底部查看 Git 历史、本地变更和 Diff，支持新建与切换分支、抓取、快进拉取及推送预览。"
   },
   "categories": ["tools"],
   "web": { "apiVersion": 1, "entry": "web.mjs", "style": "panel.css" },

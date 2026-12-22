@@ -5,6 +5,7 @@ import { commitLog } from "./log.mjs";
 import { localChanges } from "./changes.mjs";
 import { mountDiff } from "./diff.mjs";
 import { setupReview } from "./review.mjs";
+import { setupSync } from "./actions.mjs";
 
 export function activate(api) {
   const bottom = document.querySelector("[data-shell-bottom]");
@@ -24,7 +25,8 @@ export function activate(api) {
   const prefs = {};
   let session, repo, tree, selected, currentSha, panes, expanded, log, files, changes, hideNotice;
   let working = false,
-    review;
+    review,
+    sync;
   let revision = 0,
     more = false,
     loading = false,
@@ -76,7 +78,7 @@ export function activate(api) {
     action("head").setAttribute("aria-pressed", String(head));
     action("head").disabled = !repo.head;
     action("all").setAttribute("aria-pressed", String(!selected));
-    action("star").disabled = !selected || head;
+    action("star").disabled = !selected || head || !!selected.exclude;
     action("star").setAttribute(
       "aria-pressed",
       String(!!selected && favorites().includes(refPath(selected))),
@@ -97,7 +99,7 @@ export function activate(api) {
     tree = branchTree(
       host,
       repo,
-      selected?.kind === "head" ? null : selected,
+      selected?.kind === "head" || selected?.exclude ? null : selected,
       favorites(),
       expanded,
       (ref) => setScope(ref, false),
@@ -123,6 +125,7 @@ export function activate(api) {
     const id = ++revision;
     more = false;
     const prior = repo;
+    sync.reset(null);
     repo = null;
     changes.reset(null);
     currentSha = null;
@@ -147,6 +150,7 @@ export function activate(api) {
       find(".gw-repo").textContent = repo.name;
       find(".gw-repo").title = repo.root;
       find(".gw-head").textContent = find(".gw-head").title = head;
+      sync.reset(repo);
       repo.bySha = new Map();
       for (const ref of repo.refs) {
         if (!repo.bySha.has(ref.sha)) repo.bySha.set(ref.sha, []);
@@ -158,6 +162,8 @@ export function activate(api) {
         selected = null;
         filter.value = query.value = author.value = "";
         expanded = prefs.tree?.root === repo.root ? prefs.tree.paths : undefined;
+      } else if (selected?.exclude) {
+        selected = rangeScope(selected.kind);
       } else if (selected) {
         selected =
           selected.kind === "head"
@@ -176,6 +182,16 @@ export function activate(api) {
   function headScope() {
     return { kind: "head", name: "HEAD", sha: repo.head };
   }
+  function rangeScope(kind) {
+    if (!repo.upstream?.sha) return null;
+    const ahead = kind === "ahead";
+    return {
+      kind,
+      name: ahead ? "待推送" : "待拉取",
+      sha: ahead ? repo.head : repo.upstream.sha,
+      exclude: ahead ? repo.upstream.sha : repo.head,
+    };
+  }
 
   function startLog() {
     clearTimeout(debounce);
@@ -184,7 +200,7 @@ export function activate(api) {
     const filtered = !!(query.value.trim() || author.value.trim());
     find(".gw-history").classList.toggle(
       "gw-filtered",
-      filtered || !!(selected && selected.sha !== repo.head),
+      filtered || !!selected?.exclude || !!(selected && selected.sha !== repo.head),
     );
     more = true;
     loading = false;
@@ -202,6 +218,7 @@ export function activate(api) {
       const result = await invoke("history", {
         head: repo.head,
         tip: selected?.sha ?? "",
+        exclude: selected?.exclude ?? "",
         query: query.value.trim(),
         author: author.value.trim(),
         skip,
@@ -252,6 +269,7 @@ export function activate(api) {
       review.reset();
       clearTimeout(debounce);
       revision++;
+      sync.reset(null);
       repo = null;
       changes.reset(null);
       find(".gw-repo").textContent = find(".gw-head").textContent = "";
@@ -275,6 +293,19 @@ export function activate(api) {
     const preview = mountDiff(find(".gw-preview"), api, prefs, save);
     changes = localChanges(find, action, invoke, review.open, notify, preview, prefs);
     files = filePanel(find, action, prefs, save, review.open);
+    sync = setupSync(
+      api,
+      find,
+      action,
+      () => session,
+      inspect,
+      notify,
+      (kind) => {
+        showTab(false);
+        query.value = author.value = "";
+        setScope(rangeScope(kind));
+      },
+    );
     const menu = find(".gw-options");
     const options = action("tree-options");
     options.popoverTargetElement = menu;

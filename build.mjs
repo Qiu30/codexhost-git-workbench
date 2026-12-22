@@ -19,7 +19,10 @@ const result = await build({
   format: "esm",
   target: "es2022",
   write: false,
-  define: { "process.env.NODE_ENV": '"production"', WORKBENCH_LANGUAGES: JSON.stringify(languages) },
+  define: {
+    "process.env.NODE_ENV": '"production"',
+    WORKBENCH_LANGUAGES: JSON.stringify(languages),
+  },
   metafile: true,
   plugins: [
     {
@@ -54,7 +57,15 @@ const bundle = {
   ...grammar,
   "manifest.json": readFileSync("manifest.json"),
   "web.mjs": result.outputFiles[0].contents,
-  "backend.mjs": readFileSync("backend.mjs"),
+  "backend.mjs": (
+    await build({
+      entryPoints: ["backend.mjs"],
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      write: false,
+    })
+  ).outputFiles[0].contents,
   "panel.css": Buffer.concat([readFileSync("panel.css"), readFileSync("diff.css")]),
   "THIRD_PARTY_NOTICES.txt": Buffer.from(
     "Graph adapted from codex-host/apps/web-ui, git-graph-layout.ts\n" + notices,

@@ -2,12 +2,13 @@ import { execFile } from "node:child_process";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { promisify } from "node:util";
+import { syncOperations } from "./sync.mjs";
 
 const run = promisify(execFile);
 const pageSize = 100;
 const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-async function git(cwd, args, allowMissing = false, encoding = "utf8") {
+async function git(cwd, args, allowMissing = false, encoding = "utf8", timeout = 15000) {
   try {
     const { stdout } = await run(
       "git",
@@ -22,7 +23,7 @@ async function git(cwd, args, allowMissing = false, encoding = "utf8") {
       {
         cwd,
         encoding,
-        timeout: 15000,
+        timeout,
         windowsHide: true,
         maxBuffer: 16 * 1024 * 1024,
         env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" },
@@ -45,32 +46,59 @@ async function repository(cwd) {
     if (error.stderr?.includes("not a git repository")) return null;
     throw error;
   }
-  const [head, branch, raw] = await Promise.all([
+  const [head, branch, raw, names] = await Promise.all([
     git(root, ["rev-parse", "--verify", "--quiet", "HEAD"], true),
-    git(root, ["symbolic-ref", "--short", "--quiet", "HEAD"], true),
+    git(root, ["symbolic-ref", "--quiet", "HEAD"], true),
     git(root, [
       "for-each-ref",
       "--sort=refname",
-      "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(symref)",
+      "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(worktreepath)",
       "refs/heads",
       "refs/remotes",
       "refs/tags",
     ]),
+    git(root, ["remote"]),
   ]);
   const refs = [];
+  let upstream = null;
   for (const line of raw.split("\n")) {
     if (!line) continue;
-    const [ref, oid, type, peeled, peeledType, symref] = line.split("\0");
+    const [ref, oid, type, peeled, peeledType, symref, tracking, remote, target, worktree] =
+      line.split("\0");
     if (symref || (type !== "commit" && peeledType !== "commit")) continue;
     const [, kind, ...parts] = ref.split("/");
-    refs.push({ kind, name: parts.join("/"), sha: peeled || oid });
+    refs.push({ kind, name: parts.join("/"), sha: peeled || oid, worktree, tracking });
+    if (ref === branch.trim() && tracking) {
+      upstream = { name: tracking.replace(/^refs\/remotes\//, ""), remote, target };
+    }
   }
-  return { root, name: basename(root), head: head.trim(), branch: branch.trim(), refs };
+  const tip = upstream && refs.find((ref) => ref.kind === "remotes" && ref.name === upstream.name);
+  if (tip && head) {
+    const counts = await git(root, [
+      "rev-list",
+      "--left-right",
+      "--count",
+      head.trim() + "..." + tip.sha,
+      "--",
+    ]);
+    const [ahead, behind] = counts.trim().split(/\s+/).map(Number);
+    Object.assign(upstream, { sha: tip.sha, ahead, behind });
+  }
+  return {
+    root,
+    name: basename(root),
+    head: head.trim(),
+    branch: branch.trim().replace(/^refs\/heads\//, ""),
+    refs,
+    remotes: names.trim().split("\n").filter(Boolean),
+    upstream,
+  };
 }
 
-async function history(cwd, { tip, head, query, author, skip }) {
+async function history(cwd, { tip, head, query, author, skip, exclude }) {
   if (
     (tip && !oidPattern.test(tip)) ||
+    (exclude && !oidPattern.test(exclude)) ||
     (head && !oidPattern.test(head)) ||
     !Number.isSafeInteger(skip) ||
     skip < 0 ||
@@ -96,7 +124,10 @@ async function history(cwd, { tip, head, query, author, skip }) {
       await git(cwd, ["rev-parse", "--verify", "--quiet", query + "^{commit}"], true)
     ).trim();
     if (sha) {
-      if (tip && (await git(cwd, ["merge-base", sha, tip], true)).trim() !== sha) {
+      if (
+        (tip && (await git(cwd, ["merge-base", sha, tip], true)).trim() !== sha) ||
+        (exclude && (await git(cwd, ["merge-base", sha, exclude], true)).trim() === sha)
+      ) {
         return { commits: [], more: false };
       }
       args.push("--no-walk", sha);
@@ -105,6 +136,7 @@ async function history(cwd, { tip, head, query, author, skip }) {
   if (!args.includes("--no-walk")) {
     if (tip) args.push(tip);
     else args.push("--branches", "--remotes", "--tags", ...(head ? [head] : []));
+    if (exclude) args.push("^" + exclude);
   }
   const fields = (await git(cwd, [...args, "--"])).split("\0");
   const commits = [];
@@ -301,6 +333,7 @@ async function diff(cwd, { sha, scope, path }) {
 
 export function activate(ctx) {
   for (const [name, method] of Object.entries({
+    ...syncOperations(git, repository),
     repository,
     history,
     commit,

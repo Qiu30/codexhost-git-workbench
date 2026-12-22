@@ -49,6 +49,7 @@ export function branchTree(host, repo, selected, favorites, expanded, onSelect, 
     icons: { set: "minimal", spriteSheet: sprite(["GitBranch", "Tag", "Star"]), byPath },
     getRowAttributes: (row) => ({
       "data-gw-title": refs.get(row.path)?.name ?? row.path,
+      "data-gw-ref": refs.get(row.path)?.kind,
       "data-current": active && refs.get(row.path) === active ? "true" : undefined,
     }),
     unsafeCSS:
