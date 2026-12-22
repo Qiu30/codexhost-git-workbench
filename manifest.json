@@ -2,11 +2,24 @@
   "manifestVersion": 2,
   "id": "git-workbench",
   "name": { "en": "Git Workbench", "zh-CN": "Git 工作台" },
-  "version": "0.7.0",
+  "version": "1.0.0",
+  "author": "Qiu30",
+  "repository": "https://github.com/Qiu30/codexhost-git-workbench",
   "description": {
-    "en": "Review AI edits by turn in local and remote conversations. Browse local Git history, changes and line-by-line blame, switch branches, fetch, fast-forward and preview pushes.",
-    "zh-CN": "按轮次查看本地和远程会话的 AI 改动。本地仓库支持查看历史、变更和逐行提交记录，支持切换分支、抓取、快进拉取和推送预览。"
+    "en": "Review AI edits, local changes and commit history in one bottom panel. Compare both sides of a diff and jump from a line to its commit with Git Blame.",
+    "zh-CN": "在底部面板查看 AI 改动、本地变更和提交历史。并排比较代码，点击两侧的 Blame 标注即可追溯到对应提交。"
   },
+  "details": {
+    "en": "Open a file from a conversation’s changes card to review that turn in a local or remote session. In a local repository, explore branches and the commit graph, compare staged and unstaged changes, or open Blame on both sides of a diff. Create and switch branches, fetch, pull with fast-forward only, and preview outgoing commits before pushing. Local Git operations use the Git executable on the host.",
+    "zh-CN": "点击会话改动卡片中的文件，即可按轮次查看本地或远程会话的 AI 改动。在本地仓库中，可以浏览分支树与提交关系图，分别查看已暂存和未暂存的差异，或在并排视图中开启双侧 Blame。支持创建和切换分支、Fetch、仅快进的 Pull，以及推送前预览提交。本地仓库操作会调用 Host 所在机器的 Git。"
+  },
+  "icon": "assets/icon.png",
+  "screenshots": [
+    "assets/history.png",
+    "assets/changes.png",
+    "assets/blame.png",
+    "assets/ai-diff.png"
+  ],
   "categories": ["tools"],
   "web": { "apiVersion": 1, "entry": "web.mjs", "style": "panel.css" },
   "backend": { "apiVersion": 1, "entry": "backend.mjs" }

@@ -71,6 +71,12 @@ const bundle = {
     "Graph adapted from codex-host/apps/web-ui, git-graph-layout.ts\n" + notices,
   ),
 };
+for (const path of [manifest.icon, ...manifest.screenshots]) {
+  const bytes = readFileSync(path);
+  const limit = path === manifest.icon ? 128 : 512;
+  if (bytes.length > limit * 1024) throw new Error(`${path} exceeds ${limit} KiB`);
+  bundle[path] = bytes;
+}
 if (bundle["web.mjs"].length > 2 * 1024 * 1024) throw new Error("Web entry exceeds 2 MiB");
 mkdirSync("dist", { recursive: true });
 const output = "dist/git-workbench-" + manifest.version + ".zip";
