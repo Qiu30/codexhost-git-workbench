@@ -6,6 +6,7 @@ import { localChanges } from "./changes.mjs";
 import { mountDiff } from "./diff.mjs";
 import { setupReview } from "./review.mjs";
 import { setupSync } from "./actions.mjs";
+import { setupTurnLinks } from "./turns.mjs";
 
 export function activate(api) {
   const bottom = document.querySelector("[data-shell-bottom]");
@@ -61,6 +62,11 @@ export function activate(api) {
     body.hidden = !!text || working;
     local.hidden = !!text || !working;
     action("history").disabled = action("changes").disabled = !!text;
+  }
+  function remoteHint() {
+    return prefs.turnDiff === false
+      ? "在工作台设置中开启「在工作台查看 AI 改动」"
+      : "点击改动卡片中的文件名或 ↗，查看该轮 AI 改动";
   }
   function save() {
     clearTimeout(saveTimer);
@@ -137,7 +143,7 @@ export function activate(api) {
     find(".gw-repo").title = find(".gw-head").title = "";
     action("refresh").disabled = !session?.cwd || session.isRemote;
     if (action("refresh").disabled) {
-      showStatus(session?.isRemote ? "暂不支持远程工作区" : "打开本地项目会话以查看 Git 历史");
+      showStatus(session?.isRemote ? remoteHint() : "打开本地项目会话以查看 Git 历史");
       return;
     }
     showStatus("正在读取仓库…", true);
@@ -233,9 +239,19 @@ export function activate(api) {
       if (alive(id)) loading = false;
     }
   }
+  function jumpToCommit(sha) {
+    showTab(false);
+    if (!log.jump(sha)) {
+      query.value = sha;
+      author.value = "";
+      setScope(null);
+    }
+    panes.show("right");
+  }
+
   async function selectCommit(sha, keyboard) {
     const id = revision;
-    if (!working && sha !== currentSha) review.reset();
+    if (!working && sha !== currentSha && !review.isTurn()) review.reset();
     if (!keyboard) panes.show("right");
     currentSha = sha;
     files.clear("读取变更中…");
@@ -265,6 +281,9 @@ export function activate(api) {
       return;
     }
     session = next;
+    root.classList.toggle("gw-remote", !!session?.isRemote);
+    if (session?.isRemote) find(".gw-remote-info").append(status);
+    else body.before(status);
     if (prefs.closed) {
       review.reset();
       clearTimeout(debounce);
@@ -289,8 +308,8 @@ export function activate(api) {
         changes.refresh();
       }
     });
-    review = setupReview(api, root, prefs, save, () => repo, panes);
-    const preview = mountDiff(find(".gw-preview"), api, prefs, save);
+    review = setupReview(api, root, prefs, save, () => repo, panes, jumpToCommit);
+    const preview = mountDiff(find(".gw-preview"), api, prefs, save, jumpToCommit);
     changes = localChanges(find, action, invoke, review.open, notify, preview, prefs);
     files = filePanel(find, action, prefs, save, review.open);
     sync = setupSync(
@@ -306,20 +325,27 @@ export function activate(api) {
         setScope(rangeScope(kind));
       },
     );
+    setupTurnLinks(api, prefs, (list, file) => {
+      review.open(list, file, null, !!prefs.maximizeTurn);
+    });
     const menu = find(".gw-options");
     const options = action("tree-options");
     options.popoverTargetElement = menu;
     menu.onbeforetoggle = (event) => {
       if (event.newState !== "open") return;
       const rect = options.getBoundingClientRect();
-      menu.style.left = Math.max(4, rect.right - 160) + "px";
-      menu.style.top = (rect.bottom + 90 < innerHeight ? rect.bottom + 3 : rect.top - 84) + "px";
+      menu.style.left = Math.max(4, rect.right - 232) + "px";
+      const above = rect.top > innerHeight - rect.bottom;
+      menu.style.top = above ? "auto" : rect.bottom + 3 + "px";
+      menu.style.bottom = above ? innerHeight - rect.top + 3 + "px" : "auto";
     };
     for (const input of menu.querySelectorAll("input")) {
-      input.checked = prefs[input.name] !== false;
+      input.checked = prefs[input.name] ?? input.defaultChecked;
       input.onchange = () => {
         prefs[input.name] = input.checked;
         save();
+        if (input.name === "turnDiff" && session?.isRemote) status.textContent = remoteHint();
+        if (!["compact", "showStats"].includes(input.name)) return;
         files.redraw();
         changes.redraw();
         review.redraw();
@@ -389,14 +415,7 @@ export function activate(api) {
     root.addEventListener("click", async (e) => {
       const btn = e.target.closest("button");
       if (!btn) return;
-      if (btn.dataset.parent) {
-        panes.show("log");
-        if (!log.jump(btn.dataset.parent)) {
-          query.value = btn.dataset.parent;
-          author.value = "";
-          setScope(null);
-        }
-      }
+        if (btn.dataset.parent) return jumpToCommit(btn.dataset.parent);
       if (!["path", "sha"].includes(btn.dataset.act)) return;
       try {
         await navigator.clipboard.writeText(btn.dataset.act === "path" ? files.path() : currentSha);

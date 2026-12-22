@@ -70,7 +70,7 @@ export function fileTree(
         file?.path ?? (grouped && !counts.has(path) ? path.slice(path.indexOf("/") + 1) : path);
       return {
         "data-gw-file": file ? path : undefined,
-        "data-gw-title": file?.oldPath ? file.oldPath + " → " + title : title,
+        "data-gw-title": file?.oldPath ? file.oldPath + " → " + title : (file?.source ?? title),
         "data-gw-chain": labels.get(row.path),
         "data-gw-stat":
           file?.added != null && !file.binary && states[file.status] ? "true" : undefined,
@@ -81,6 +81,7 @@ export function fileTree(
       const f = files.get(path);
       if (!f) return counts.has(path) ? { text: String(counts.get(path)) } : null;
       if (f.binary) return { text: "二进制" };
+      if (f.fragments) return f.fragments.length > 1 ? { text: f.fragments.length + " 段" } : null;
       if (f.added == null) return { text: f.status === "U" ? "冲突" : "新增" };
       const status = states[f.status] ? "" : f.status;
       const stats = prefs.showStats === false ? "" : "+" + f.added + " −" + f.removed;

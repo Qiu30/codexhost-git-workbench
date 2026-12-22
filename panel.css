@@ -59,6 +59,40 @@
 .git-wb.gw-closed {
   height: auto !important;
 }
+.git-wb .gw-remote-info,
+.git-wb.gw-remote .gw-bar :is(.gw-tab, [data-act="refresh"]) {
+  display: none;
+}
+.git-wb.gw-remote:not(.gw-reviewing, .gw-closed) .gw-remote-info {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.git-wb .gw-remote-info strong {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  color: var(--gw-brand);
+  font-weight: 550;
+}
+.git-wb .gw-remote-info .gw-status {
+  margin: 0 0 0 12px;
+  padding: 0 0 0 12px;
+  border-left: 1px solid var(--gw-line);
+  text-align: left;
+  line-height: 17px;
+}
+@container (max-width: 470px) {
+  .git-wb .gw-remote-info strong {
+    display: none;
+  }
+  .git-wb.gw-remote:not(.gw-reviewing, .gw-closed) .gw-bar {
+    height: auto;
+    min-height: var(--gw-bar-height);
+    padding-block: 4px;
+  }
+}
 .git-wb.gw-max {
   height: 100dvh !important;
   max-height: 100dvh;
@@ -134,7 +168,9 @@
   inset: auto;
   margin: 0;
   padding: 6px;
-  width: 160px;
+  width: min(232px, 96vw);
+  max-height: 48dvh;
+  overflow-y: auto;
   color: var(--gw-fg);
   background: var(--gw-bg);
   border: 1px solid var(--gw-line);
@@ -156,6 +192,14 @@
 }
 .git-wb .gw-options input {
   accent-color: var(--gw-brand);
+}
+.git-wb .gw-options label:has([name="turnDiff"]) {
+  border-top: 1px solid var(--gw-line);
+  margin-top: 4px;
+  padding-top: 4px;
+}
+.git-wb .gw-options:has([name="turnDiff"]:not(:checked)) label:has([name="turnDiff"]) ~ label {
+  display: none;
 }
 .git-wb .gw-bar .gw-toggle {
   font-weight: 650;
@@ -675,10 +719,11 @@
 .git-wb .gw-status {
   margin: auto;
 }
-.git-wb.gw-idle {
+.git-wb.gw-idle:not(.gw-reviewing) {
   height: auto !important;
 }
-.git-wb.gw-idle :is(.gw-grip, [data-act="left"], [data-act="right"], [data-act="maximize"]) {
+.git-wb.gw-idle:not(.gw-reviewing)
+  :is(.gw-grip, [data-act="left"], [data-act="right"], [data-act="maximize"]) {
   display: none;
 }
 .git-wb .gw-total {

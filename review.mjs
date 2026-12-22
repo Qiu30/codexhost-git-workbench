@@ -2,10 +2,10 @@ import Split from "split-grid";
 import { changeTree, fileKey } from "./changes.mjs";
 import { mountDiff } from "./diff.mjs";
 
-export function setupReview(api, root, prefs, save, getRepo, panes) {
+export function setupReview(api, root, prefs, save, getRepo, panes, jumpToCommit) {
   const find = (s) => root.querySelector(s);
   const action = (id) => find('.gr-bar [data-act="' + id + '"]');
-  const diff = mountDiff(find(".gr-view"), api, prefs, save, true);
+  const diff = mountDiff(find(".gr-view"), api, prefs, save, jumpToCommit, true);
   const main = find(".gr-review");
   const grip = find(".gr-grip");
   const host = find(".gr-tree");
@@ -14,6 +14,8 @@ export function setupReview(api, root, prefs, save, getRepo, panes) {
     cursor = -1,
     drawer = false;
   const isOpen = () => root.classList.contains("gw-reviewing");
+  let turn = false,
+    restoreFold = false;
 
   function enter(expand = false) {
     returnFocus = document.activeElement;
@@ -80,6 +82,7 @@ export function setupReview(api, root, prefs, save, getRepo, panes) {
     tree?.cleanUp();
     host.replaceChildren();
     tree = files = order = sha = undefined;
+    turn = false;
     history = [];
     cursor = -1;
     drawer = false;
@@ -97,9 +100,12 @@ export function setupReview(api, root, prefs, save, getRepo, panes) {
     resize();
     const { path, state } = history[cursor];
     const number = order.indexOf(path);
+    const focused = document.activeElement;
     action("forward").disabled = cursor === history.length - 1;
     action("previous").disabled = number === 0;
     action("next").disabled = number === order.length - 1;
+    if (focused?.disabled && find(".gr-bar").contains(focused))
+      find(".gd-review .gd-content").focus({ preventScroll: true });
     find(".gr-index").textContent = number + 1 + " / " + order.length;
     tree.reveal(path);
     diff.show(files.get(path), sha, state);
@@ -116,16 +122,24 @@ export function setupReview(api, root, prefs, save, getRepo, panes) {
 
   function open(list, file, commit, expand = false) {
     if (!file) return;
+    const folded = prefs.closed || (isOpen() && turn && restoreFold);
+    if (file.fragments && prefs.closed) panes.setClosed(false);
     reset();
+    turn = !!file.fragments;
+    restoreFold = turn && folded;
     const repo = getRepo();
     sha = commit?.sha;
     files = new Map(list.map((f) => [fileKey(f), f]));
     const path = fileKey(file);
-    find(".gr-title").textContent = sha ? "提交 " + sha.slice(0, 9) : "";
-    const context = sha
-      ? commit.message.split("\n")[0] + " · " + commit.author
-      : repo.branch || repo.head?.slice(0, 9) || "尚未提交";
-    find(".gr-context").textContent = find(".gr-context").title = repo.name + "  /  " + context;
+    find(".gr-title").textContent = turn ? "AI 改动" : sha ? "提交 " + sha.slice(0, 9) : "";
+    let context = api.session.getActive()?.isRemote ? "远程工作区 · 本轮对话" : "本轮对话";
+    if (!turn) {
+      const source = sha
+        ? commit.message.split("\n")[0] + " · " + commit.author
+        : repo.branch || repo.head?.slice(0, 9) || "尚未提交";
+      context = repo.name + "  /  " + source;
+    }
+    find(".gr-context").textContent = find(".gr-context").title = context;
     find(".gr-heading span").textContent = files.size;
     enter(expand);
     renderTree(path);
@@ -141,7 +155,12 @@ export function setupReview(api, root, prefs, save, getRepo, panes) {
   action("forward").onclick = () => step(1);
   action("previous").onclick = () => visit(order[order.indexOf(history[cursor].path) - 1]);
   action("next").onclick = () => visit(order[order.indexOf(history[cursor].path) + 1]);
-  action("close").onclick = reset;
+  function close() {
+    const fold = turn && restoreFold;
+    reset();
+    if (fold) panes.setClosed(true);
+  }
+  action("close").onclick = close;
 
   // The shell checks defaultPrevented on mouseup. Claim both halves, but step only on release.
   function sideButton(event) {
@@ -166,7 +185,7 @@ export function setupReview(api, root, prefs, save, getRepo, panes) {
       event.preventDefault();
       event.stopPropagation();
       if (arrow) step(event.key === "ArrowLeft" ? -1 : 1);
-      else if (event.key === "Escape") reset();
+      else if (event.key === "Escape") close();
       else diff.jump(event.shiftKey ? -1 : 1);
     },
     options,
@@ -179,6 +198,7 @@ export function setupReview(api, root, prefs, save, getRepo, panes) {
   });
   return {
     open,
+    isTurn: () => turn,
     reset,
     redraw() {
       if (!tree) return;
@@ -188,7 +208,8 @@ export function setupReview(api, root, prefs, save, getRepo, panes) {
       if (isOpen()) find(".gr-index").textContent = order.indexOf(path) + 1 + " / " + order.length;
     },
     refreshLocal() {
-      if (isOpen() && !sha) diff.show(files.get(history[cursor].path), null, diff.snapshot());
+      if (isOpen() && !sha && !turn)
+        diff.show(files.get(history[cursor].path), null, diff.snapshot());
     },
   };
 }

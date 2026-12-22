@@ -1,6 +1,9 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { crc32 } from "node:zlib";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { lstat, readFile, realpath } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { syncOperations } from "./sync.mjs";
 
@@ -8,9 +11,9 @@ const run = promisify(execFile);
 const pageSize = 100;
 const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-async function git(cwd, args, allowMissing = false, encoding = "utf8", timeout = 15000) {
+async function git(cwd, args, allowMissing = false, encoding = "utf8", timeout = 15000, input) {
   try {
-    const { stdout } = await run(
+    const job = run(
       "git",
       [
         "--no-pager",
@@ -29,6 +32,9 @@ async function git(cwd, args, allowMissing = false, encoding = "utf8", timeout =
         env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" },
       },
     );
+    const { stdout } = input === undefined
+      ? await job
+      : (await Promise.all([job, pipeline([input], job.child.stdin)]))[0];
     return stdout;
   } catch (error) {
     if (allowMissing && error.code === 1) return "";
@@ -294,7 +300,51 @@ async function readVersion(root, rev, path) {
   if (lines.length - Number(contents.endsWith("\n")) > 6000) throw new PreviewUnavailable(sizeHint);
   if (lines.some((line) => line.length > 16000))
     throw new PreviewUnavailable("单行超过 16,000 个字符，暂不预览");
-  return { name: path, contents };
+  return { file: { name: path, contents }, bytes };
+}
+
+async function annotate(root, version, lines, commits, noHistory) {
+  if (!lines.length) return [];
+  if (noHistory) return lines.map(([start, end]) => [start, end - start + 1, null]);
+  const { rev, path, checksum } = version;
+  const local = checksum !== undefined;
+  const spans = lines.flatMap(([start, end]) => ["-L", start + "," + end]);
+  // Preserve CRLF and distinguish the index from the worktree. Committed sides need no blob read.
+  const input = local ? (await readVersion(root, rev, path)).bytes : undefined;
+  if (input && crc32(input) !== checksum) throw new Error("文件内容已改变，请刷新差异");
+  const raw = await git(
+    root,
+    ["blame", "--incremental", ...spans, ...(local ? ["--contents", "-"] : [rev]), "--", path],
+    false,
+    "utf8",
+    15000,
+    input,
+  );
+  const ranges = [];
+  let commit;
+  for (const line of raw.split("\n")) {
+    const header = /^([a-f0-9]{40}|[a-f0-9]{64}) \d+ (\d+) (\d+)$/.exec(line);
+    if (header) {
+      const [, sha, start, count] = header;
+      const saved = !/^0+$/.test(sha);
+      ranges.push([Number(start), Number(count), saved ? sha : null]);
+      commit = saved ? (commits[sha] ??= {}) : null;
+    } else if (commit) {
+      if (line.startsWith("author ")) commit.author = line.slice(7);
+      if (line.startsWith("author-time ")) commit.time = Number(line.slice(12));
+      if (line.startsWith("summary ")) commit.summary = line.slice(8);
+    }
+  }
+  return ranges;
+}
+
+// A later hunk expansion reuses the validated paths without retaining blobs or rescanning the repo.
+const previews = new Map();
+function revision(rev, version) {
+  if (!version) return null;
+  const { file, bytes } = version;
+  const local = rev === "" || rev === "working";
+  return { rev, path: file.name, checksum: local ? crc32(bytes) : undefined };
 }
 
 async function diff(cwd, { sha, scope, path }) {
@@ -319,16 +369,63 @@ async function diff(cwd, { sha, scope, path }) {
   if (file.submodule) return { notice: "子模块引用变更，请在子模块仓库中查看" };
   if (file.binary) return { notice: "二进制文件，无法显示文本差异" };
   if (file.status === "U") return { notice: "文件存在合并冲突，请在编辑器中检查冲突标记" };
+  const original = file.status === "A" ? null : before;
+  const updated = file.status === "D" ? null : after;
+  const oldPath = file.oldPath ?? path;
   try {
-    const [oldFile, newFile] = await Promise.all([
-      readVersion(root, file.status === "A" ? null : before, file.oldPath ?? path),
-      readVersion(root, file.status === "D" ? null : after, path),
+    const [left, right] = await Promise.all([
+      readVersion(root, original, oldPath),
+      readVersion(root, updated, path),
     ]);
-    return { oldFile, newFile, status: file.status, base: before || null };
+    const preview = randomUUID();
+    if (previews.size >= 16) previews.delete(previews.keys().next().value);
+    previews.set(preview, {
+      cwd,
+      root,
+      scope,
+      before: revision(original, left),
+      after: revision(updated, right),
+    });
+    return {
+      preview,
+      oldFile: left?.file ?? null,
+      newFile: right?.file ?? null,
+      status: file.status,
+      base: before || null,
+    };
   } catch (error) {
     if (error instanceof PreviewUnavailable) return { notice: error.message };
     throw error;
   }
+}
+
+async function blame(cwd, { preview, lines }) {
+  const source = previews.get(preview);
+  if (!source || cwd !== source.cwd) return { notice: "差异预览已过期，请刷新差异" };
+  for (const side of ["before", "after"]) {
+    const spans = lines?.[side];
+    if (!Array.isArray(spans) || (!source[side] && spans.length))
+      throw new Error("Blame 版本无效");
+    let last = 0;
+    for (const span of spans) {
+      if (
+        !Array.isArray(span) || span.length !== 2 || !span.every(Number.isInteger) ||
+        span[0] <= last || span[1] < span[0] || span[1] > 6000
+      )
+        throw new Error("Blame 行范围无效");
+      last = span[1];
+    }
+  }
+  const { root, scope } = source;
+  const commits = {};
+  const noHistory =
+    scope === "untracked" ||
+    (scope !== "commit" && !(await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"], true)));
+  const [before, after] = await Promise.all([
+    annotate(root, source.before, lines.before, commits, noHistory),
+    annotate(root, source.after, lines.after, commits, noHistory),
+  ]);
+  return { before, after, commits };
 }
 
 export function activate(ctx) {
@@ -340,6 +437,7 @@ export function activate(ctx) {
     changes,
     untracked,
     diff,
+    blame,
   })) {
     ctx.handle(name, (params) => {
       if (!isAbsolute(params.cwd)) throw new Error("需要本地绝对路径");

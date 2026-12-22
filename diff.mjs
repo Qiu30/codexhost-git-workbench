@@ -9,6 +9,7 @@ import light from "@pierre/theme/pierre-light";
 import dark from "@pierre/theme/pierre-dark";
 import { button, icon } from "./ui.mjs";
 import { comparisons } from "./changes.mjs";
+import { blameCSS, setupBlame } from "./blame.mjs";
 
 registerCustomTheme(light.name, async () => light);
 registerCustomTheme(dark.name, async () => dark);
@@ -45,7 +46,7 @@ function registerGrammars(assets) {
   }
 }
 
-export function mountDiff(container, api, prefs, save, review = false) {
+export function mountDiff(container, api, prefs, save, jumpToCommit, review = false) {
   registerGrammars(api.assets);
   const root = document.createElement("div");
   root.className = review ? "gw-diff gd-review" : "gw-diff gd-inline";
@@ -59,6 +60,7 @@ export function mountDiff(container, api, prefs, save, review = false) {
       <div class="gd-line gd-summary">
         <span class="gd-base"></span><span class="gd-stat"></span>
       </div>
+      <button data-act="blame" title="在并排差异中显示两侧的 Git Blame" aria-pressed="false" hidden>${icon("UserRound", 14)}<span>Blame</span></button>
       <div class="gd-line gd-toolbar">
         <div class="gd-segment">
           <button data-mode="auto">自动</button>
@@ -72,21 +74,27 @@ export function mountDiff(container, api, prefs, save, review = false) {
       </div>
     </header>
     <div class="gd-versions" hidden><span></span><span></span></div>
-    <div class="gd-content" tabindex="0" aria-label="代码差异"></div>`;
+    <div class="gd-content" tabindex="0" aria-label="代码差异"></div>
+    <div class="gb-tip" popover="manual"><strong></strong><span></span></div>`;
   const find = (s) => root.querySelector(s);
   const action = (id) => find('[data-act="' + id + '"]');
   const content = find(".gd-content");
   const versions = find(".gd-versions");
   const modes = root.querySelectorAll("[data-mode]");
   const modeKey = review ? "diffMode" : "previewMode";
+  const views = [];
+  function discardViews() {
+    for (const view of views) view.cleanUp();
+    views.length = 0;
+  }
   let target,
-    view,
     style,
     mode = prefs[modeKey] ?? "auto";
   let revision = 0,
     positions = [],
     pos = -1;
   const theme = () => (document.body.hasAttribute("data-ds-dark-theme") ? "dark" : "light");
+  const blame = setupBlame(root, api, layout, jumpToCommit);
 
   function displayOptions() {
     return {
@@ -96,18 +104,20 @@ export function mountDiff(container, api, prefs, save, review = false) {
     };
   }
   function layout() {
-    const next = mode === "auto" ? (root.clientWidth >= 900 ? "split" : "unified") : mode;
-    for (const btn of modes) btn.setAttribute("aria-pressed", String(btn.dataset.mode === mode));
-    versions.hidden = !review || !view || next !== "split";
+    const current = blame.enabled() ? "split" : mode;
+    const next = current === "auto" ? (root.clientWidth >= 900 ? "split" : "unified") : current;
+    for (const btn of modes) btn.setAttribute("aria-pressed", String(btn.dataset.mode === current));
+    versions.hidden = !review || !views.length || next !== "split";
     if (next === style) return;
     style = next;
-    if (view) {
+    for (const view of views) {
       view.setOptions({ ...view.options, ...displayOptions() });
       view.rerender();
     }
   }
   for (const btn of modes)
     btn.onclick = () => {
+      if (btn.dataset.mode !== "split") blame.disable();
       prefs[modeKey] = mode = btn.dataset.mode;
       save();
       layout();
@@ -120,9 +130,9 @@ export function mountDiff(container, api, prefs, save, review = false) {
   function jump(delta) {
     if (!positions.length) return;
     pos = (pos + delta + positions.length) % positions.length;
-    const { side, line } = positions[pos];
+    const { side, line, index } = positions[pos];
     const selector = '[data-line="' + line + '"][data-line-type="change-' + side + '"]';
-    const row = content.firstElementChild?.shadowRoot?.querySelector(selector);
+    const row = content.children[index]?.shadowRoot?.querySelector(selector);
     if (row)
       content.scrollTop +=
         row.getBoundingClientRect().top -
@@ -139,22 +149,27 @@ export function mountDiff(container, api, prefs, save, review = false) {
   }
 
   function snapshot() {
-    return { top: content.scrollTop, pos, mode };
+    return { top: content.scrollTop, pos, mode, blame: blame.enabled() };
   }
 
   async function load(state) {
     const id = ++revision;
-    const { path, scope = "commit", sha, cwd } = target;
-    view?.cleanUp();
-    view = null;
+    const { path, scope = "commit", sha, cwd, fragments } = target;
+    blame.clear();
+    discardViews();
     versions.hidden = true;
     mode = state?.mode ?? prefs[modeKey] ?? "auto";
     find("header").hidden = false;
-    find(".gd-name").title = path;
+    find(".gd-name").title = target.source ?? path;
+    action("reload").hidden = !!fragments;
     find(".gd-name span").textContent = path.slice(0, path.lastIndexOf("/") + 1);
     find(".gd-name strong").textContent = path.split("/").at(-1);
     find(".gd-stat").textContent = "";
-    find(".gd-base").textContent = scope === "commit" ? sha.slice(0, 9) : comparisons[scope];
+    find(".gd-base").textContent = fragments
+      ? "修改前 → 修改后"
+      : scope === "commit"
+        ? sha.slice(0, 9)
+        : comparisons[scope];
     positions = [];
     pos = -1;
     updatePosition();
@@ -162,11 +177,11 @@ export function mountDiff(container, api, prefs, save, review = false) {
     message("正在读取代码差异…");
     layout();
     try {
-      const data = await api.backend.invoke("diff", { cwd, sha, scope, path });
+      const data = fragments?.[0] ?? (await api.backend.invoke("diff", { cwd, sha, scope, path }));
       if (id !== revision || api.signal.aborted) return;
       if (data.notice) return message(data.notice);
       const { oldFile, newFile, base, status } = data;
-      if (scope === "commit")
+      if (!fragments && scope === "commit")
         find(".gd-base").textContent = (base?.slice(0, 9) ?? "根提交") + " → " + sha.slice(0, 9);
       const [before, after] = find(".gd-base").textContent.split(" → ");
       versions.firstElementChild.textContent = oldFile ? before : "空文件";
@@ -176,54 +191,67 @@ export function mountDiff(container, api, prefs, save, review = false) {
         find(".gd-name span").textContent =
           oldFile.name + " → " + find(".gd-name span").textContent;
       }
-      if ((oldFile?.contents ?? "") === (newFile?.contents ?? "")) {
+      if (!(fragments?.length > 1) && (oldFile?.contents ?? "") === (newFile?.contents ?? "")) {
         return message(
           {
             R: "仅重命名，文件内容未变",
             C: "仅复制，文件内容未变",
             A: "新增空文件",
             D: "删除空文件",
-          }[status] ?? "没有文本差异",
+          }[status ?? target.status] ?? "没有文本差异",
         );
       }
-      const diff = parseDiffFromFile(oldFile, newFile, {
-        context: 3,
-        ignoreWhitespace: review && !!prefs.whitespace,
-      });
-      if (!diff.hunks.length) return message("忽略行首和行尾空白后没有差异");
+      const diffs = (fragments ?? [data])
+        .map((part) =>
+          parseDiffFromFile(part.oldFile, part.newFile, {
+            context: 3,
+            ignoreWhitespace: review && !!prefs.whitespace,
+          }),
+        )
+        .filter((diff) => diff.hunks.length);
+      if (!diffs.length) return message("忽略行首和行尾空白后没有差异");
+      if (!fragments) blame.bind({ cwd, preview: data.preview }, state?.blame);
       let added = 0,
         removed = 0;
-      for (const hunk of diff.hunks) {
-        added += hunk.additionLines;
-        removed += hunk.deletionLines;
-        for (const block of hunk.hunkContent)
-          if (block.type === "change") {
-            positions.push(
-              block.additions
-                ? { side: "addition", line: block.additionLineIndex + 1 }
-                : { side: "deletion", line: block.deletionLineIndex + 1 },
-            );
-          }
-      }
+      for (const [index, diff] of diffs.entries())
+        for (const hunk of diff.hunks) {
+          added += hunk.additionLines;
+          removed += hunk.deletionLines;
+          for (const block of hunk.hunkContent)
+            if (block.type === "change") {
+              positions.push(
+                block.additions
+                  ? { index, side: "addition", line: block.additionLineIndex + 1 }
+                  : { index, side: "deletion", line: block.deletionLineIndex + 1 },
+              );
+            }
+        }
       pos = positions.length ? Math.max(0, Math.min(state?.pos ?? 0, positions.length - 1)) : -1;
       updatePosition();
       find(".gd-stat").innerHTML = "<span>+" + added + "</span> <span>−" + removed + "</span>";
       content.replaceChildren();
       layout();
-      view = new FileDiff({
-        theme: { light: light.name, dark: dark.name },
-        themeType: theme(),
-        preferredHighlighter: "shiki-js",
-        ...displayOptions(),
-        disableFileHeader: true,
-        lineDiffType: "char",
-        diffIndicators: "classic",
-        hunkSeparators: "line-info",
-        maxLineDiffLength: 1200,
-        tokenizeMaxLineLength: 2000,
-      });
+      for (const [index, diff] of diffs.entries()) {
+        const view = new FileDiff({
+          theme: { light: light.name, dark: dark.name },
+          themeType: theme(),
+          preferredHighlighter: "shiki-js",
+          disableFileHeader: true,
+          tokenizeMaxLineLength: 2000,
+          ...(!fragments && { unsafeCSS: blameCSS, onPostRender: blame.schedule }),
+          ...displayOptions(),
+          lineDiffType: "char",
+          diffIndicators: "classic",
+          hunkSeparators: "line-info",
+          maxLineDiffLength: 1200,
+        });
+        views.push(view);
+        view.render({ fileDiff: diff, containerWrapper: content });
+        if (diffs.length > 1)
+          content.lastElementChild.dataset.fragment =
+            "改动片段 " + (index + 1) + " / " + diffs.length;
+      }
       versions.hidden = !review || style !== "split";
-      view.render({ fileDiff: diff, containerWrapper: content });
       if (state?.top) content.scrollTop = state.top;
     } catch (error) {
       if (id === revision && !api.signal.aborted) message(error.message);
@@ -241,16 +269,17 @@ export function mountDiff(container, api, prefs, save, review = false) {
         btn.setAttribute("aria-pressed", String(prefs[key]));
         save();
         if (key === "whitespace") load(snapshot());
-        else if (view) {
-          view.setOptions({ ...view.options, ...displayOptions() });
-          view.rerender();
-        }
+        else
+          for (const view of views) {
+            view.setOptions({ ...view.options, ...displayOptions() });
+            view.rerender();
+          }
       };
     }
   }
   action("copy").onclick = async () => {
     try {
-      await navigator.clipboard.writeText(target.path);
+      await navigator.clipboard.writeText(target.source ?? target.path);
       action("copy").innerHTML = icon("Check");
       setTimeout(() => (action("copy").innerHTML = icon("Copy")), 1200);
     } catch (e) {
@@ -259,19 +288,32 @@ export function mountDiff(container, api, prefs, save, review = false) {
   };
   const size = new ResizeObserver(layout);
   size.observe(root);
-  const colors = new MutationObserver(() => view?.setThemeType(theme()));
+  const colors = new MutationObserver(() => {
+    for (const view of views) view.setThemeType(theme());
+  });
   colors.observe(document.body, { attributes: true, attributeFilter: ["data-ds-dark-theme"] });
   function clear() {
     revision++;
-    view?.cleanUp();
-    view = target = null;
+    blame.clear();
+    discardViews();
+    target = null;
     find("header").hidden = versions.hidden = true;
     message("选择文件预览差异，双击进入文件审查");
   }
   clear();
   return {
     show(file, sha = null, state) {
-      target = { ...file, cwd: api.session.getActive().cwd, sha };
+      const cwd = api.session.getActive().cwd;
+      if (
+        !state &&
+        blame.enabled() &&
+        target.cwd === cwd &&
+        target.sha === sha &&
+        target.path === file.path &&
+        target.scope === file.scope
+      )
+        state = snapshot();
+      target = { ...file, cwd, sha };
       load(state);
     },
     onExpand(open) {
@@ -282,9 +324,10 @@ export function mountDiff(container, api, prefs, save, review = false) {
     clear,
     dispose() {
       revision++;
+      blame.clear();
       size.disconnect();
       colors.disconnect();
-      view?.cleanUp();
+      discardViews();
       root.remove();
     },
   };

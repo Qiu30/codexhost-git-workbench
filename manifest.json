@@ -2,10 +2,10 @@
   "manifestVersion": 2,
   "id": "git-workbench",
   "name": { "en": "Git Workbench", "zh-CN": "Git 工作台" },
-  "version": "0.5.0",
+  "version": "0.7.0",
   "description": {
-    "en": "Explore Git history and diffs, create or switch branches, fetch, fast-forward and preview commits before pushing.",
-    "zh-CN": "在底部查看 Git 历史、本地变更和 Diff，支持新建与切换分支、抓取、快进拉取及推送预览。"
+    "en": "Review AI edits by turn in local and remote conversations. Browse local Git history, changes and line-by-line blame, switch branches, fetch, fast-forward and preview pushes.",
+    "zh-CN": "按轮次查看本地和远程会话的 AI 改动。本地仓库支持查看历史、变更和逐行提交记录，支持切换分支、抓取、快进拉取和推送预览。"
   },
   "categories": ["tools"],
   "web": { "apiVersion": 1, "entry": "web.mjs", "style": "panel.css" },

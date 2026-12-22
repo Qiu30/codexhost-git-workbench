@@ -112,14 +112,15 @@ export function setupLayout(root, find, action, prefs, save, refresh) {
     grip.onpointermove = null;
     save();
   };
-  action("toggle").onclick = action("fold").onclick = () => {
-    prefs.closed = !prefs.closed;
+  function setClosed(closed) {
+    prefs.closed = closed;
     maximized = false;
     overlay = null;
     render();
     save();
     if (!prefs.closed) refresh();
-  };
+  }
+  action("toggle").onclick = action("fold").onclick = () => setClosed(!prefs.closed);
   function setMaximized(value) {
     maximized = value;
     render();
@@ -147,6 +148,7 @@ export function setupLayout(root, find, action, prefs, save, refresh) {
       return maximized;
     },
     setMaximized,
+    setClosed,
     show(target) {
       overlay = target === "right" && root.clientWidth < 760 ? target : null;
       if (target === "right" && prefs.hideRight && root.clientWidth >= 760) {

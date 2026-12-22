@@ -36,6 +36,7 @@ import {
   Settings2,
   GitBranchPlus,
   CloudDownload,
+  Cloud,
 } from "lucide";
 
 const icons = {
@@ -75,6 +76,7 @@ const icons = {
   Settings2,
   GitBranchPlus,
   CloudDownload,
+  Cloud,
 };
 
 export function icon(name, size = 15) {
@@ -154,6 +156,9 @@ export function layout() {
     <div class="gw-grip" title="拖动调整高度"></div>
     <header class="gw-bar" tabindex="-1">
       <button class="gw-toggle" data-act="toggle">${icon("GitBranch", 16)} Git</button>
+      <div class="gw-remote-info">
+        <strong>${icon("Cloud", 15)}远程工作区</strong>
+      </div>
       <button class="gw-tab" data-act="history" aria-pressed="true">提交历史</button>
       <button class="gw-tab" data-act="changes" aria-pressed="false">本地变更<small class="gw-number"></small></button>
       <strong class="gw-repo"></strong>
@@ -179,7 +184,7 @@ export function layout() {
       <span class="gw-push"></span>
       ${button("left", "PanelLeft", "分支树")}${button("right", "PanelRight", "文件与详情")}
       ${button("refresh", "RefreshCw", "刷新仓库")}${button("maximize", "Maximize2", "最大化")}
-      ${button("tree-options", "Settings2", "文件树显示选项")}${button("fold", "ChevronDown", "收起工作台")}
+      ${button("tree-options", "Settings2", "工作台设置")}${button("fold", "ChevronDown", "收起工作台")}
     </header>
     <div class="gw-branch-menu" popover="auto"></div>
     <dialog class="gw-command" aria-labelledby="gw-command-title">
@@ -191,8 +196,11 @@ export function layout() {
       </form>
     </dialog>
     <div class="gw-options" popover="auto">
-      <label><input type="checkbox" name="compact">紧凑目录</label>
-      <label><input type="checkbox" name="showStats">显示增删行数</label>
+      <label><input type="checkbox" name="compact" checked>紧凑目录</label>
+      <label><input type="checkbox" name="showStats" checked>显示增删行数</label>
+      <label><input type="checkbox" name="turnDiff" checked>在工作台查看 AI 改动</label>
+      <label><input type="checkbox" name="autoOpen" checked>自动展开底部面板</label>
+      <label><input type="checkbox" name="maximizeTurn">自动最大化 AI 改动</label>
     </div>
     <div class="gw-status" role="status" hidden></div>
     <div class="gw-body">
