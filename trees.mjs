@@ -1,0 +1,257 @@
+import { FileTree } from "@pierre/trees";
+import { icon, badge, escape, date, sprite } from "./ui.mjs";
+
+const groups = { heads: "本地分支", remotes: "远程分支", tags: "标签" };
+const states = { A: "added", D: "deleted", M: "modified", R: "renamed", C: "added", "?": "untracked" };
+const baseOptions = {
+  itemHeight: 25,
+  search: false,
+  density: "compact",
+  fileTreeSearchMode: "hide-non-matches",
+};
+const refPath = (ref) => groups[ref.kind] + "/" + ref.name;
+
+export function branchTree(host, repo, selected, favorites, expanded, onSelect, onExpand) {
+  const refs = new Map();
+  const byPath = {};
+  const active = repo.refs.find((ref) => ref.kind === "heads" && ref.name === repo.branch);
+  const open = new Set(expanded ?? ["本地分支/", "收藏/"]);
+  for (const ref of repo.refs) {
+    const path = refPath(ref);
+    refs.set(path, ref);
+    byPath[path] = ref.kind === "tags" ? "gw-Tag" : "gw-GitBranch";
+    if (favorites.includes(path)) {
+      const pin = "收藏/" + path;
+      refs.set(pin, ref);
+      byPath[pin] = "gw-Star";
+    }
+  }
+  if (active && !expanded) {
+    const parts = refPath(active).split("/");
+    for (let i = 1; i < parts.length; i++) open.add(parts.slice(0, i).join("/") + "/");
+  }
+  const tree = new FileTree({
+    ...baseOptions,
+    paths: [...refs.keys()],
+    initialExpandedPaths: [...open],
+    flattenEmptyDirectories: false,
+    rootOrder: ["收藏", ...Object.values(groups)],
+    initialExpansion: "closed",
+    initialSelectedPaths: selected ? [refPath(selected)] : [],
+    icons: { set: "minimal", spriteSheet: sprite(["GitBranch", "Tag", "Star"]), byPath },
+    getRowAttributes: (row) => ({
+      "data-gw-title": refs.get(row.path)?.name ?? row.path,
+      "data-current": active && refs.get(row.path) === active ? "true" : undefined,
+    }),
+    unsafeCSS:
+      '[data-current=true] {color:var(--trees-accent);font-weight:600} [data-item-section="decoration"] {flex:none;font-size:10px} [data-item-section="content"] {min-width:0}',
+    renderRowDecoration: ({ item }) => {
+      const ref = refs.get(item.path);
+      if (ref && ref === active) return { text: "HEAD", title: "当前分支" };
+      if (ref && favorites.includes(refPath(ref))) return { icon: "gw-Star", title: "已收藏" };
+      return null;
+    },
+    onExpandedChange: () => onExpand(tree.getExpandedPaths()),
+    onSelectionChange(paths) {
+      const ref = refs.get(paths.at(-1));
+      if (ref) onSelect(ref);
+    },
+  });
+  tree.render({ containerWrapper: host });
+  return tree;
+}
+
+function count(file) {
+  return file.binary ? "二进制" : "+" + file.added + " −" + file.removed;
+}
+
+function stats(file) {
+  return file.binary
+    ? "二进制"
+    : '<span class="gw-plus">+' +
+        file.added +
+        '</span> <span class="gw-minus">−' +
+        file.removed +
+        "</span>";
+}
+
+export function bindOpen(host, open) {
+  host.ondblclick = (event) => {
+    const row = event.composedPath().find((el) => el.dataset?.gwFile !== undefined);
+    if (row) open(row.dataset.gwFile);
+  };
+  host.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key !== "Enter") return;
+      const row = event.composedPath().find((el) => el.dataset?.gwFile !== undefined);
+      if (!row) return;
+      event.preventDefault();
+      event.stopPropagation();
+      open(row.dataset.gwFile);
+    },
+    true,
+  );
+}
+
+export { baseOptions, states };
+
+export function filePanel(find, action, prefs, save, open) {
+  const host = find(".gw-file-tree");
+  const info = find(".gw-file-info");
+  const details = find(".gw-details");
+  let data, tree, selected;
+  const paths = new Map();
+
+  function select(path) {
+    selected = paths.get(path);
+    action("path").disabled = !selected;
+    action("diff").disabled = !selected;
+    info.hidden = !selected;
+    if (selected) {
+      const label = selected.oldPath ? selected.oldPath + " → " + path : path;
+      info.title = info.textContent = selected.status + "  " + label + "   " + count(selected);
+    }
+    for (const row of host.querySelectorAll(".gw-flat"))
+      row.classList.toggle("gw-selected", row.dataset.path === path);
+  }
+
+  function clear(message) {
+    tree?.cleanUp();
+    tree = null;
+    data = null;
+    paths.clear();
+    host.textContent = message;
+    host.scrollTop = 0;
+    select(null);
+    details.replaceChildren();
+    find(".gw-total").textContent = "变更文件";
+    find(".gw-count").textContent = "";
+    action("expand").disabled = action("view").disabled = true;
+  }
+
+  function renderFiles() {
+    tree?.cleanUp();
+    tree = null;
+    host.replaceChildren();
+    host.scrollTop = 0;
+    const flat = prefs.flat;
+    action("view").disabled = false;
+    action("view").innerHTML = icon(flat ? "FolderTree" : "List");
+    action("view").title = flat ? "按目录显示" : "平铺文件";
+    action("view").setAttribute("aria-label", action("view").title);
+    action("expand").disabled = flat;
+    if (flat) {
+      for (const file of data.files) {
+        const row = document.createElement("button");
+        row.className = "gw-flat";
+        row.dataset.path = file.path;
+        row.dataset.gwFile = file.path;
+        row.title = file.oldPath ? file.oldPath + " → " + file.path : file.path;
+        const index = file.path.lastIndexOf("/") + 1;
+        row.innerHTML =
+          '<b data-status="' +
+          file.status +
+          '">' +
+          file.status +
+          "</b><span>" +
+          escape(file.path.slice(index)) +
+          "</span><small>" +
+          escape(file.path.slice(0, index)) +
+          "</small>" +
+          stats(file);
+        host.append(row);
+      }
+    } else {
+      tree = new FileTree({
+        ...baseOptions,
+        paths: [...paths.keys()],
+        icons: { set: "standard", colored: true },
+        initialExpansion: "open",
+        flattenEmptyDirectories: true,
+        flattenedSegmentsTruncation: "keep-last",
+        initialSelectedPaths: selected ? [selected.path] : [],
+        getRowAttributes: (row) => {
+          const file = paths.get(row.path);
+          return {
+            "data-gw-file": file?.path,
+            "data-gw-title": file?.oldPath ? file.oldPath + " → " + file.path : row.path,
+          };
+        },
+        gitStatus: data.files
+          .filter((f) => states[f.status])
+          .map((f) => ({ path: f.path, status: states[f.status] })),
+        renderRowDecoration: ({ item }) => {
+          const file = paths.get(item.path);
+          if (!file) return null;
+          return {
+            text: (states[file.status] ? "" : file.status + " ") + count(file),
+            title: file.oldPath ? file.oldPath + " → " + file.path : file.path,
+          };
+        },
+        onSelectionChange: (items) => select(items.at(-1)),
+      });
+      tree.render({ containerWrapper: host });
+      action("expand").innerHTML = icon("ChevronsDownUp");
+      action("expand").title = "折叠目录";
+      action("expand").setAttribute("aria-label", "折叠目录");
+    }
+    select(selected?.path);
+  }
+  const showDiff = (path) => open(data.files, paths.get(path), data);
+  bindOpen(host, showDiff);
+  action("diff").onclick = () => showDiff(selected.path);
+  host.onclick = (e) => {
+    const row = e.target.closest(".gw-flat");
+    if (row) select(row.dataset.path);
+  };
+  action("view").onclick = () => {
+    prefs.flat = !prefs.flat;
+    save();
+    renderFiles();
+  };
+  action("expand").onclick = () => {
+    const open = tree.getExpandedPaths().length === 0;
+    const dirs = new Set();
+    if (open)
+      for (const path of paths.keys()) {
+        const segments = path.split("/");
+        for (let i = 1; i < segments.length; i++) dirs.add(segments.slice(0, i).join("/") + "/");
+      }
+    tree.setExpandedPaths([...dirs]);
+    action("expand").innerHTML = icon(open ? "ChevronsDownUp" : "ChevronsUpDown");
+    action("expand").title = open ? "折叠目录" : "展开目录";
+    action("expand").setAttribute("aria-label", action("expand").title);
+  };
+  return {
+    clear,
+    path: () => selected?.path,
+    render(commit, refs) {
+      clear("");
+      data = commit;
+      find(".gw-total").textContent = "变更文件 " + data.total;
+      find(".gw-count").innerHTML = stats(data);
+      for (const file of data.files) paths.set(file.path, file);
+      if (paths.size) renderFiles();
+      else host.textContent = "此提交无文件变化";
+      const parents = data.parents
+        .map(
+          (sha) =>
+            '<button data-parent="' + sha + '" title="' + sha + '">' + sha.slice(0, 9) + "</button>",
+        )
+        .join(" ");
+      details.innerHTML = `
+        ${data.total > paths.size ? "<div>仅展示前 3000 个文件，统计包含全部文件。</div>" : ""}
+        ${data.parents.length > 1 ? '<div class="gw-base">合并提交 · 相对第一父提交 ' + data.parents[0].slice(0, 9) + "</div>" : ""}
+        <div class="gw-message">${escape(data.message)}</div>
+        <div class="gw-meta"><button data-act="sha" title="复制 ${data.sha}">${data.sha.slice(0, 9)} ${icon("Copy", 12)}</button>
+        <span title="${escape(data.email)}">${escape(data.author)}</span> <time>${date(data.time, true)}</time></div>
+        ${data.committer !== data.author || data.time !== data.committed ? "<div>提交者 " + escape(data.committer) + " · " + date(data.committed, true) + "</div>" : ""}
+        <div class="gw-parents">${parents ? "父提交 " + parents : "根提交"}</div>
+        <div class="gw-labels">${refs.map(badge).join("")}</div>`;
+      details.scrollTop = 0;
+    },
+  };
+}
+
+export { refPath };

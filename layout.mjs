@@ -1,0 +1,165 @@
+import Split from "split-grid";
+import { icon } from "./ui.mjs";
+
+export function setupLayout(root, find, action, prefs, save, refresh) {
+  const body = find(".gw-body");
+  const side = find(".gw-side");
+  const local = find(".gw-local");
+  const divider = find(".gw-local-grip");
+  const grip = find(".gw-grip");
+  let overlay,
+    maximized = false;
+  const clamp = (n, min, max) => Math.max(min, Math.min(n, max));
+  function resizeLocal(width) {
+    const max = width - 307;
+    const left = Math.round(clamp(prefs.localWidth ?? Math.min(440, width * 0.34), 245, max));
+    local.style.gridTemplateColumns = width > 580 ? left + "px 7px 1fr" : "";
+    divider.setAttribute("aria-valuemin", "245");
+    divider.setAttribute("aria-valuemax", String(max));
+    divider.setAttribute("aria-valuenow", String(left));
+  }
+  const setButton = (id, glyph, label) => {
+    const b = action(id);
+    b.innerHTML = icon(glyph);
+    b.title = label;
+    b.setAttribute("aria-label", label);
+  };
+  function resize() {
+    const width = root.clientWidth;
+    resizeLocal(width);
+    const narrow = width < 760;
+    const left = width >= 970 ? !prefs.hideLeft : overlay === "left";
+    const right = !narrow ? !prefs.hideRight : overlay === "right";
+    root.classList.toggle("gw-hide-left", !left);
+    root.classList.toggle("gw-hide-right", !right);
+    action("left").setAttribute("aria-pressed", String(left));
+    action("right").setAttribute("aria-pressed", String(right));
+    const l = left && width >= 970 ? clamp(prefs.left ?? 244, 156, width * 0.3) : 0;
+    const r = right && !narrow ? clamp(prefs.right ?? 332, 245, width * 0.39) : 0;
+    body.style.gridTemplateColumns = [
+      l + "px",
+      l ? "5px" : "0px",
+      "1fr",
+      r ? "5px" : "0px",
+      r + "px",
+    ].join(" ");
+    side.style.gridTemplateRows =
+      clamp(((prefs.top ?? 56) / 100) * body.clientHeight, 77, body.clientHeight - 68) + "px 5px 1fr";
+  }
+  function render() {
+    root.style.height = (prefs.height ?? 358) + "px";
+    root.classList.toggle("gw-closed", !!prefs.closed);
+    root.classList.toggle("gw-max", maximized);
+    action("toggle").setAttribute("aria-expanded", String(!prefs.closed));
+    setButton(
+      "fold",
+      prefs.closed ? "ChevronUp" : "ChevronDown",
+      prefs.closed ? "展开工作台" : "收起工作台",
+    );
+    setButton("maximize", maximized ? "Minimize2" : "Maximize2", maximized ? "还原" : "最大化");
+    resize();
+  }
+  const columns = Split({
+    columnGutters: [
+      { track: 1, element: find(".gw-first") },
+      { track: 3, element: find(".gw-last") },
+    ],
+    columnMinSizes: { 0: 156, 2: 340, 4: 245 },
+    onDragEnd: () => {
+      if (find(".gw-refs").offsetWidth && root.clientWidth >= 970)
+        prefs.left = find(".gw-refs").offsetWidth;
+      if (side.offsetWidth) prefs.right = side.offsetWidth;
+      resize();
+      save();
+    },
+  });
+  const localColumns = Split({
+    columnGutters: [{ track: 1, element: divider }],
+    columnMinSizes: { 0: 245, 2: 300 },
+    onDragEnd() {
+      prefs.localWidth = find(".gw-local-list").offsetWidth;
+      resizeLocal(root.clientWidth);
+      save();
+    },
+  });
+  divider.onkeydown = (event) => {
+    if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault();
+    const offset = event.key === "ArrowLeft" ? -20 : 20;
+    prefs.localWidth = clamp(find(".gw-local-list").offsetWidth + offset, 245, root.clientWidth - 307);
+    resizeLocal(root.clientWidth);
+    save();
+  };
+  const vertical = Split({
+    rowGutters: [{ track: 1, element: find(".gw-horizontal") }],
+    rowMinSizes: { 0: 80, 2: 64 },
+    onDragEnd: () => {
+      prefs.top = clamp((100 * find(".gw-files").offsetHeight) / side.clientHeight, 25, 78);
+      resize();
+      save();
+    },
+  });
+  grip.onpointerdown = (e) => {
+    if (e.button !== 0) return;
+    grip.setPointerCapture(e.pointerId);
+    const origin = root.offsetHeight + e.clientY;
+    grip.onpointermove = (event) => {
+      prefs.height = clamp(origin - event.clientY, 190, innerHeight * 0.8);
+      root.style.height = prefs.height + "px";
+    };
+  };
+  grip.onlostpointercapture = () => {
+    grip.onpointermove = null;
+    save();
+  };
+  action("toggle").onclick = action("fold").onclick = () => {
+    prefs.closed = !prefs.closed;
+    maximized = false;
+    overlay = null;
+    render();
+    save();
+    if (!prefs.closed) refresh();
+  };
+  function setMaximized(value) {
+    maximized = value;
+    render();
+  }
+  action("maximize").onclick = () => setMaximized(!maximized);
+  for (const id of ["left", "right"])
+    action(id).onclick = () => {
+      if (root.clientWidth < (id === "left" ? 970 : 760)) overlay = overlay === id ? null : id;
+      else {
+        const key = id === "left" ? "hideLeft" : "hideRight";
+        prefs[key] = !prefs[key];
+        save();
+      }
+      resize();
+    };
+  const observer = new ResizeObserver(() => {
+    if (root.clientWidth >= (overlay === "left" ? 970 : 760)) overlay = null;
+    resize();
+  });
+  observer.observe(root);
+  observer.observe(body);
+  render();
+  return {
+    get maximized() {
+      return maximized;
+    },
+    setMaximized,
+    show(target) {
+      overlay = target === "right" && root.clientWidth < 760 ? target : null;
+      if (target === "right" && prefs.hideRight && root.clientWidth >= 760) {
+        prefs.hideRight = false;
+        save();
+      }
+      resize();
+    },
+    dispose() {
+      observer.disconnect();
+      columns.destroy();
+      localColumns.destroy();
+      vertical.destroy();
+    },
+  };
+}

@@ -1,0 +1,132 @@
+import {
+  Virtualizer,
+  observeElementRect,
+  observeElementOffset,
+  elementScroll,
+} from "@tanstack/virtual-core";
+import { graphRows, drawGraph } from "./graph.mjs";
+import { badge, escape, date } from "./ui.mjs";
+
+export function commitLog(find, onSelect, loadMore) {
+  const scroll = find(".gw-scroll");
+  const rows = find(".gw-rows");
+  const message = find(".gw-more");
+  let list = [],
+    layout,
+    selected,
+    head,
+    refs,
+    filtered;
+  const options = {
+    count: 0,
+    getScrollElement: () => scroll,
+    estimateSize: () => 26,
+    overscan: 8,
+    observeElementRect,
+    observeElementOffset,
+    scrollToFn: elementScroll,
+    onChange: paint,
+  };
+  const virtual = new Virtualizer(options);
+
+  function paint() {
+    const items = virtual.getVirtualItems();
+    const maxLanes = Math.max(1, ...items.map(({ index }) => list[index].graph?.width ?? 1));
+    const step = Math.max(10, Math.min(12, 90 / Math.max(1, maxLanes - 1)));
+    rows.classList.toggle("gw-dense", maxLanes > 10);
+    rows.style.setProperty("--lanes", (filtered ? 0 : 16 + step * (maxLanes - 1)) + "px");
+    rows.style.height = virtual.getTotalSize() + "px";
+    rows.innerHTML = items
+      .map(({ index, start }) => {
+        const { commit: c, graph } = list[index];
+        const tags = refs.get(c.sha) ?? [];
+        const tip = tags.map((r) => r.name).join(", ");
+        const isHead = c.sha === head;
+        return `<div class="gw-row" data-index="${index}" role="option" aria-selected="${selected === c.sha}"
+        style="top:${start}px">
+        <span class="gw-name" title="${escape(c.author)}">${escape(c.author)}</span>
+        <span class="gw-rail">${filtered ? "" : drawGraph(graph, step, isHead, c.parents.length > 1)}</span>
+        <span class="gw-subject" title="${escape(c.subject)}" data-head="${isHead}">${escape(c.subject)}</span>
+        ${
+          tags.length
+            ? '<span class="gw-labels" title="' +
+              escape(tip) +
+              '">' +
+              badge(tags[0]) +
+              (tags.length > 1 ? "<small>+" + (tags.length - 1) + "</small>" : "") +
+              "</span>"
+            : ""
+        }
+        <time title="${date(c.time, true)} · ${c.sha}">${date(c.time)}</time>
+      </div>`;
+      })
+      .join("");
+    if (items.length && items.at(-1).index >= list.length - 5 && scroll.clientHeight) loadMore();
+  }
+
+  function select(index, focus = false) {
+    const item = list[index];
+    if (!item) return;
+    selected = item.commit.sha;
+    if (focus) virtual.scrollToIndex(index, { align: "auto" });
+    for (const row of rows.children)
+      row.setAttribute("aria-selected", String(+row.dataset.index === index));
+    onSelect(selected, focus);
+  }
+  scroll.onclick = (event) => {
+    const row = event.target.closest(".gw-row");
+    if (row) select(+row.dataset.index);
+  };
+  scroll.onkeydown = (event) => {
+    if (!list.length || !["ArrowUp", "ArrowDown", "Enter"].includes(event.key)) return;
+    event.preventDefault();
+    const index = list.findIndex((item) => item.commit.sha === selected);
+    const delta = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+    select(Math.max(0, Math.min(list.length - 1, index + delta)), event.key !== "Enter");
+  };
+  const dispose = virtual._didMount();
+  virtual._willUpdate();
+  return {
+    dispose,
+    get count() {
+      return list.length;
+    },
+    reset(repo, simple) {
+      selected = null;
+      head = repo.head;
+      refs = repo.bySha;
+      filtered = simple;
+      list = [];
+      layout = graphRows();
+      scroll.scrollTop = 0;
+      scroll.scrollLeft = 0;
+      virtual.setOptions({ ...options, count: 0 });
+      paint();
+      message.textContent = "读取提交中…";
+    },
+    append(commits, first) {
+      for (const commit of commits) {
+        const graph = filtered ? null : layout(commit);
+        list.push({ commit, graph });
+      }
+      virtual.setOptions({ ...options, count: list.length });
+      paint();
+      if (first) select(0, true);
+    },
+    jump(sha) {
+      const index = list.findIndex((item) => item.commit.sha === sha);
+      if (index < 0) return false;
+      select(index, true);
+      return true;
+    },
+    message(text, retry) {
+      message.textContent = text;
+      if (retry) {
+        const button = document.createElement("button");
+        button.textContent = "重试";
+        button.onclick = retry;
+        message.append(button);
+      }
+    },
+  };
+}

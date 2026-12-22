@@ -1,0 +1,231 @@
+import {
+  createElement,
+  GitBranch,
+  PanelLeft,
+  PanelRight,
+  RefreshCw,
+  Maximize2,
+  Minimize2,
+  ChevronDown,
+  ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  FolderTree,
+  Copy,
+  Search,
+  UserRound,
+  Tag,
+  Star,
+  List,
+  X,
+  Check,
+  Layers,
+  Crosshair,
+  FileDiff,
+  ChevronLeft,
+  ChevronRight,
+  ArrowUp,
+  ArrowDown,
+  CircleDashed,
+  Columns2,
+  Rows2,
+  ArrowLeft,
+  ArrowRight,
+  WrapText,
+  Pilcrow,
+} from "lucide";
+
+const icons = {
+  GitBranch,
+  PanelLeft,
+  PanelRight,
+  RefreshCw,
+  Maximize2,
+  Minimize2,
+  ChevronDown,
+  ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  FolderTree,
+  Copy,
+  Search,
+  UserRound,
+  Tag,
+  Star,
+  List,
+  X,
+  Check,
+  Layers,
+  Crosshair,
+  FileDiff,
+  ChevronLeft,
+  ChevronRight,
+  ArrowUp,
+  ArrowDown,
+  CircleDashed,
+  Columns2,
+  Rows2,
+  ArrowLeft,
+  ArrowRight,
+  WrapText,
+  Pilcrow,
+};
+
+export function icon(name, size = 15) {
+  return createElement(icons[name], {
+    width: size,
+    height: size,
+    "stroke-width": 1.7,
+    "aria-hidden": "true",
+  }).outerHTML;
+}
+
+export function sprite(names) {
+  return (
+    '<svg xmlns="http://www.w3.org/2000/svg" style="display:none">' +
+    names
+      .map(
+        (name) =>
+          '<symbol id="gw-' +
+          name +
+          '" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+          createElement(icons[name]).innerHTML +
+          "</g></symbol>",
+      )
+      .join("") +
+    "</svg>"
+  );
+}
+
+export function button(action, name, title) {
+  return (
+    '<button type="button" data-act="' +
+    action +
+    '" title="' +
+    title +
+    '" aria-label="' +
+    title +
+    '">' +
+    icon(name) +
+    "</button>"
+  );
+}
+
+export function escape(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+export function date(time, full = false) {
+  const d = new Date(time * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  const day = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  const clock = pad(d.getHours()) + ":" + pad(d.getMinutes());
+  return full ? day + " " + clock : d.toDateString() === new Date().toDateString() ? clock : day;
+}
+
+export function badge(ref) {
+  const label = ref.name;
+  return (
+    '<span class="gw-badge" data-kind="' +
+    ref.kind +
+    '" title="' +
+    escape(label) +
+    '">' +
+    icon(ref.kind === "tags" ? "Tag" : "GitBranch", 12) +
+    "<span>" +
+    escape(label) +
+    "</span></span>"
+  );
+}
+
+export function layout() {
+  return `
+    <div class="gw-grip" title="拖动调整高度"></div>
+    <header class="gw-bar" tabindex="-1">
+      <button class="gw-toggle" data-act="toggle">${icon("GitBranch", 16)} Git</button>
+      <button class="gw-tab" data-act="history" aria-pressed="true">提交历史</button>
+      <button class="gw-tab" data-act="changes" aria-pressed="false">本地变更<small class="gw-number"></small></button>
+      <strong class="gw-repo"></strong><span class="gw-head"></span>
+      <div class="gr-bar">
+        ${button("back", "ArrowLeft", "后退 (Alt+←)")}${button("forward", "ArrowRight", "前进 (Alt+→)")}
+        ${button("tree", "PanelLeft", "显示或隐藏文件树")}
+        <strong class="gr-title"></strong><span class="gr-context"></span>
+        <span class="gw-push"></span>
+        ${button("previous", "ChevronLeft", "上一个文件")}<span class="gr-index"></span>${button("next", "ChevronRight", "下一个文件")}
+        ${button("close", "X", "退出差异查看 (Esc)")}
+      </div>
+      <span class="gw-push"></span>
+      ${button("left", "PanelLeft", "分支树")}${button("right", "PanelRight", "文件与详情")}
+      ${button("refresh", "RefreshCw", "刷新仓库")}${button("maximize", "Maximize2", "最大化")}
+      ${button("fold", "ChevronDown", "收起工作台")}
+    </header>
+    <div class="gw-status" role="status" hidden></div>
+    <div class="gw-body">
+      <section class="gw-refs">
+        <div class="gw-tools">
+          <label>${icon("Search")}<input type="search" placeholder="搜索分支或标签" aria-label="搜索分支或标签"></label>
+          ${button("star", "Star", "收藏选中分支")}${button("collapse", "ChevronsDownUp", "折叠分组")}
+        </div>
+        <div class="gw-quick">
+          <button data-act="all">${icon("Layers")}全部分支</button>
+          <button data-act="head">${icon("Crosshair")}HEAD</button>
+        </div>
+        <div class="gw-tree gw-ref-tree"></div>
+      </section>
+      <div class="gw-gutter gw-first"></div>
+      <section class="gw-history">
+        <div class="gw-tools">
+          <label>${icon("Search")}<input type="search" class="gw-query" placeholder="提交信息或 SHA" aria-label="搜索提交信息或 SHA"></label>
+          <button class="gw-scope" data-act="scope"></button>
+          <label class="gw-author">${icon("UserRound")}<input type="search" placeholder="作者" aria-label="筛选作者"></label>
+        </div>
+        <button class="gw-wip" data-act="wip" hidden><span>工作区</span>${icon("CircleDashed", 16)}<b>未提交的更改</b><small></small><em>WIP</em></button>
+        <div class="gw-scroll" tabindex="0" role="listbox" aria-label="提交历史">
+          <div class="gw-rows"></div><div class="gw-more"></div>
+        </div>
+      </section>
+      <div class="gw-gutter gw-last"></div>
+      <section class="gw-side">
+        <div class="gw-files">
+          <div class="gw-tools"><strong class="gw-total">变更文件</strong><span class="gw-count"></span>
+            <span class="gw-push"></span>${button("diff", "FileDiff", "查看差异 (Enter)")}${button("view", "List", "平铺文件")}
+            ${button("expand", "ChevronsDownUp", "折叠目录")}${button("path", "Copy", "复制文件路径")}
+          </div>
+          <div class="gw-tree gw-file-tree"></div>
+          <div class="gw-file-info" hidden></div>
+        </div>
+        <div class="gw-gutter gw-horizontal"></div>
+        <div class="gw-details" tabindex="0"></div>
+      </section>
+    </div>
+    <div class="gw-local" hidden>
+      <section class="gw-local-list">
+        <div class="gw-tools">
+          <label>${icon("Search")}<input type="search" placeholder="搜索变更文件" aria-label="搜索变更文件"></label>
+          ${button("local-expand", "ChevronsDownUp", "折叠分组")}${button("local-refresh", "RefreshCw", "刷新变更")}
+        </div>
+        <div class="gw-tree gw-local-tree"></div>
+        <div class="gw-local-foot">
+          <button data-act="browse"></button>
+          <span class="gw-push"></span><button data-act="older" hidden>${icon("ChevronLeft")}</button>
+          <span class="gw-page"></span><button data-act="newer" hidden>${icon("ChevronRight")}</button>
+        </div>
+      </section>
+      <div class="gw-gutter gw-local-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整文件列表宽度" title="拖动调整文件列表宽度"></div>
+      <section class="gw-preview" aria-label="本地变更预览"></section>
+    </div>
+    <section class="gr-review" tabindex="-1" aria-label="Git 文件差异">
+      <div class="gr-list">
+        <div class="gr-heading">${icon("FolderTree")}<strong>变更文件</strong><span></span></div>
+        <div class="gw-tree gr-tree"></div>
+      </div>
+      <div class="gw-gutter gr-grip" tabindex="0" role="separator" aria-label="调整文件树宽度" aria-orientation="vertical"></div>
+      <div class="gr-view"></div>
+    </section>
+    <div class="gw-notice" role="status" hidden></div>`;
+}
