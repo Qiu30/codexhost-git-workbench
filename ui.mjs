@@ -33,6 +33,7 @@ import {
   ArrowRight,
   WrapText,
   Pilcrow,
+  Settings2,
 } from "lucide";
 
 const icons = {
@@ -69,6 +70,7 @@ const icons = {
   ArrowRight,
   WrapText,
   Pilcrow,
+  Settings2,
 };
 
 export function icon(name, size = 15) {
@@ -162,8 +164,12 @@ export function layout() {
       <span class="gw-push"></span>
       ${button("left", "PanelLeft", "分支树")}${button("right", "PanelRight", "文件与详情")}
       ${button("refresh", "RefreshCw", "刷新仓库")}${button("maximize", "Maximize2", "最大化")}
-      ${button("fold", "ChevronDown", "收起工作台")}
+      ${button("tree-options", "Settings2", "文件树显示选项")}${button("fold", "ChevronDown", "收起工作台")}
     </header>
+    <div class="gw-options" popover="auto">
+      <label><input type="checkbox" name="compact">紧凑目录</label>
+      <label><input type="checkbox" name="showStats">显示增删行数</label>
+    </div>
     <div class="gw-status" role="status" hidden></div>
     <div class="gw-body">
       <section class="gw-refs">

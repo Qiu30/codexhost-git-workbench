@@ -273,8 +273,27 @@ export function activate(api) {
     });
     review = setupReview(api, root, prefs, save, () => repo, panes);
     const preview = mountDiff(find(".gw-preview"), api, prefs, save);
-    changes = localChanges(find, action, invoke, review.open, notify, preview);
+    changes = localChanges(find, action, invoke, review.open, notify, preview, prefs);
     files = filePanel(find, action, prefs, save, review.open);
+    const menu = find(".gw-options");
+    const options = action("tree-options");
+    options.popoverTargetElement = menu;
+    menu.onbeforetoggle = (event) => {
+      if (event.newState !== "open") return;
+      const rect = options.getBoundingClientRect();
+      menu.style.left = Math.max(4, rect.right - 160) + "px";
+      menu.style.top = (rect.bottom + 90 < innerHeight ? rect.bottom + 3 : rect.top - 84) + "px";
+    };
+    for (const input of menu.querySelectorAll("input")) {
+      input.checked = prefs[input.name] !== false;
+      input.onchange = () => {
+        prefs[input.name] = input.checked;
+        save();
+        files.redraw();
+        changes.redraw();
+        review.redraw();
+      };
+    }
     log = commitLog(find, selectCommit, loadMore);
     api.track(() => {
       clearTimeout(debounce);

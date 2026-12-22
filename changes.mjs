@@ -1,5 +1,5 @@
-import { FileTree } from "@pierre/trees";
-import { baseOptions, states, bindOpen } from "./trees.mjs";
+import { fileTree } from "./file-tree.mjs";
+import { states, bindOpen } from "./trees.mjs";
 import { icon } from "./ui.mjs";
 
 export const scopes = {
@@ -18,53 +18,12 @@ const pageSize = 500;
 
 export const fileKey = (f) => (f.scope ? scopes[f.scope] + "/" + f.path : f.path);
 
-export function changeTree(host, files, selected, select, expanded, onExpand) {
-  const list = [...files.values()];
-  const roots = list[0].scope ? Object.values(scopes) : [];
-  const counts = new Map(
-    roots.map((label) => [label + "/", list.filter((f) => scopes[f.scope] === label).length]),
-  );
-  const tree = new FileTree({
-    ...baseOptions,
-    paths: [...files.keys()],
-    rootOrder: roots,
-    icons: { set: "standard", colored: true },
-    initialExpansion: expanded ? "closed" : "open",
-    initialExpandedPaths: expanded,
-    initialSelectedPaths: [selected],
-    flattenEmptyDirectories: false,
-    gitStatus: list
-      .filter((f) => states[f.status])
-      .map((f) => ({ path: fileKey(f), status: states[f.status] })),
-    getRowAttributes: (row) => ({
-      "data-gw-file": files.has(row.path) ? row.path : undefined,
-      "data-gw-title": files.get(row.path)?.path,
-    }),
-    renderRowDecoration({ item }) {
-      const file = files.get(item.path);
-      if (!file) return counts.has(item.path) ? { text: String(counts.get(item.path)) } : null;
-      return {
-        text: file.binary
-          ? "二进制"
-          : file.added == null
-            ? file.status === "U"
-              ? "冲突"
-              : "新增"
-            : "+" + file.added + "  −" + file.removed,
-      };
-    },
-    onSelectionChange(items) {
-      select(items.at(-1));
-    },
-    onExpandedChange() {
-      onExpand?.(tree.getExpandedPaths());
-    },
-  });
-  tree.render({ containerWrapper: host });
-  return tree;
+export function changeTree(host, files, prefs, selected, onSelect, expanded, onExpand) {
+  const roots = files.values().next().value.scope ? Object.values(scopes) : [];
+  return fileTree(host, files, prefs, { roots, selected, onSelect, expanded, onExpand, states });
 }
 
-export function localChanges(find, action, invoke, open, notify, preview) {
+export function localChanges(find, action, invoke, open, notify, preview, prefs) {
   const panel = find(".gw-local");
   const host = find(".gw-local-tree");
   const search = find(".gw-local-list input");
@@ -149,7 +108,7 @@ export function localChanges(find, action, invoke, open, notify, preview) {
       return;
     }
     selected = files.has(selected) ? selected : files.keys().next().value;
-    tree = changeTree(host, files, selected, select, expanded, (paths) => {
+    tree = changeTree(host, files, prefs, selected, select, expanded, (paths) => {
       expanded = paths;
     });
     if (scroll && viewport() && !search.value.trim()) viewport().scrollTop = scroll;
@@ -239,6 +198,14 @@ export function localChanges(find, action, invoke, open, notify, preview) {
   return {
     refresh,
     update,
+    redraw() {
+      expanded = undefined;
+      if (!panel.hidden) update(true);
+      else {
+        tree?.cleanUp();
+        tree = null;
+      }
+    },
     reset(next) {
       revision++;
       scan++;

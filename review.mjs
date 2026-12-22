@@ -101,12 +101,7 @@ export function setupReview(api, root, prefs, save, getRepo, panes) {
     action("previous").disabled = number === 0;
     action("next").disabled = number === order.length - 1;
     find(".gr-index").textContent = number + 1 + " / " + order.length;
-    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
-      const dir = tree.getItem(path.slice(0, i + 1));
-      if (!dir.isExpanded()) dir.expand();
-    }
-    if (!tree.getItem(path).isSelected()) tree.restoreSelection([path], path);
-    tree.scrollToPath(path, { offset: "nearest" });
+    tree.reveal(path);
     diff.show(files.get(path), sha, state);
   }
   function visit(path) {
@@ -133,12 +128,14 @@ export function setupReview(api, root, prefs, save, getRepo, panes) {
     find(".gr-context").textContent = find(".gr-context").title = repo.name + "  /  " + context;
     find(".gr-heading span").textContent = files.size;
     enter(expand);
-    tree = changeTree(host, files, path, visit);
-    order = tree
-      .getVisibleRows(0, tree.getVisibleCount())
-      .filter((row) => row.kind === "file")
-      .map((row) => row.path);
+    renderTree(path);
     visit(path);
+  }
+  function renderTree(path) {
+    tree?.cleanUp();
+    host.replaceChildren();
+    tree = changeTree(host, files, prefs, path, visit);
+    order = tree.orderedFiles();
   }
   action("back").onclick = () => step(-1);
   action("forward").onclick = () => step(1);
@@ -165,6 +162,7 @@ export function setupReview(api, root, prefs, save, getRepo, panes) {
         event.altKey && !event.shiftKey && ["ArrowLeft", "ArrowRight"].includes(event.key);
       if (!isOpen() && !(arrow && event.key === "ArrowRight" && history.length)) return;
       if (!arrow && (event.altKey || !["Escape", "F7"].includes(event.key))) return;
+      if (event.key === "Escape" && find(".gw-options").matches(":popover-open")) return;
       event.preventDefault();
       event.stopPropagation();
       if (arrow) step(event.key === "ArrowLeft" ? -1 : 1);
@@ -182,6 +180,13 @@ export function setupReview(api, root, prefs, save, getRepo, panes) {
   return {
     open,
     reset,
+    redraw() {
+      if (!tree) return;
+      const path = history[Math.max(0, cursor)].path;
+      renderTree(path);
+      tree.reveal(path);
+      if (isOpen()) find(".gr-index").textContent = order.indexOf(path) + 1 + " / " + order.length;
+    },
     refreshLocal() {
       if (isOpen() && !sha) diff.show(files.get(history[cursor].path), null, diff.snapshot());
     },

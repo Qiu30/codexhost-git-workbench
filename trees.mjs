@@ -1,8 +1,16 @@
+import { fileTree } from "./file-tree.mjs";
 import { FileTree } from "@pierre/trees";
 import { icon, badge, escape, date, sprite } from "./ui.mjs";
 
 const groups = { heads: "本地分支", remotes: "远程分支", tags: "标签" };
-const states = { A: "added", D: "deleted", M: "modified", R: "renamed", C: "added", "?": "untracked" };
+const states = {
+  A: "added",
+  D: "deleted",
+  M: "modified",
+  R: "renamed",
+  C: "added",
+  "?": "untracked",
+};
 const baseOptions = {
   itemHeight: 25,
   search: false,
@@ -94,7 +102,7 @@ export function bindOpen(host, open) {
   );
 }
 
-export { baseOptions, states };
+export { states };
 
 export function filePanel(find, action, prefs, save, open) {
   const host = find(".gw-file-tree");
@@ -159,39 +167,11 @@ export function filePanel(find, action, prefs, save, open) {
           "</span><small>" +
           escape(file.path.slice(0, index)) +
           "</small>" +
-          stats(file);
+          (prefs.showStats === false ? "" : stats(file));
         host.append(row);
       }
     } else {
-      tree = new FileTree({
-        ...baseOptions,
-        paths: [...paths.keys()],
-        icons: { set: "standard", colored: true },
-        initialExpansion: "open",
-        flattenEmptyDirectories: true,
-        flattenedSegmentsTruncation: "keep-last",
-        initialSelectedPaths: selected ? [selected.path] : [],
-        getRowAttributes: (row) => {
-          const file = paths.get(row.path);
-          return {
-            "data-gw-file": file?.path,
-            "data-gw-title": file?.oldPath ? file.oldPath + " → " + file.path : row.path,
-          };
-        },
-        gitStatus: data.files
-          .filter((f) => states[f.status])
-          .map((f) => ({ path: f.path, status: states[f.status] })),
-        renderRowDecoration: ({ item }) => {
-          const file = paths.get(item.path);
-          if (!file) return null;
-          return {
-            text: (states[file.status] ? "" : file.status + " ") + count(file),
-            title: file.oldPath ? file.oldPath + " → " + file.path : file.path,
-          };
-        },
-        onSelectionChange: (items) => select(items.at(-1)),
-      });
-      tree.render({ containerWrapper: host });
+      tree = fileTree(host, paths, prefs, { selected: selected?.path, onSelect: select, states });
       action("expand").innerHTML = icon("ChevronsDownUp");
       action("expand").title = "折叠目录";
       action("expand").setAttribute("aria-label", "折叠目录");
@@ -212,19 +192,16 @@ export function filePanel(find, action, prefs, save, open) {
   };
   action("expand").onclick = () => {
     const open = tree.getExpandedPaths().length === 0;
-    const dirs = new Set();
-    if (open)
-      for (const path of paths.keys()) {
-        const segments = path.split("/");
-        for (let i = 1; i < segments.length; i++) dirs.add(segments.slice(0, i).join("/") + "/");
-      }
-    tree.setExpandedPaths([...dirs]);
+    tree.expandAll(open);
     action("expand").innerHTML = icon(open ? "ChevronsDownUp" : "ChevronsUpDown");
     action("expand").title = open ? "折叠目录" : "展开目录";
     action("expand").setAttribute("aria-label", action("expand").title);
   };
   return {
     clear,
+    redraw() {
+      if (data && paths.size) renderFiles();
+    },
     path: () => selected?.path,
     render(commit, refs) {
       clear("");
@@ -237,7 +214,13 @@ export function filePanel(find, action, prefs, save, open) {
       const parents = data.parents
         .map(
           (sha) =>
-            '<button data-parent="' + sha + '" title="' + sha + '">' + sha.slice(0, 9) + "</button>",
+            '<button data-parent="' +
+            sha +
+            '" title="' +
+            sha +
+            '">' +
+            sha.slice(0, 9) +
+            "</button>",
         )
         .join(" ");
       details.innerHTML = `
