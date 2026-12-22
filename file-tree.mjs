@@ -100,13 +100,24 @@ export function fileTree(
   tree.render({ containerWrapper: host });
   const shadow = tree.getFileTreeContainer().shadowRoot;
   const ctx = document.createElement("canvas").getContext("2d");
+  const measured = new WeakMap();
   function shorten() {
+    const pending = [];
     for (const row of shadow.querySelectorAll("[data-gw-chain], [data-gw-file]")) {
       const content = row.querySelector('[data-item-section="content"]');
       const width = content.clientWidth;
       if (!width) continue;
+      const path = row.dataset.gwFile ?? row.dataset.gwChain;
+      const prior = measured.get(content);
+      if (prior?.width === width && prior.path === path) continue;
+      measured.set(content, { width, path });
       const style = getComputedStyle(content);
-      ctx.font = style.fontWeight + " " + style.fontSize + " " + style.fontFamily;
+      const font = style.fontWeight + " " + style.fontSize + " " + style.fontFamily;
+      pending.push({ row, content, width, font });
+    }
+    // Finish reading layout before changing any labels in the virtual window.
+    for (const { row, content, width, font } of pending) {
+      ctx.font = font;
       const fits = (text) => ctx.measureText(text).width <= width - 5;
       if (row.dataset.gwFile) {
         const name = row.dataset.gwFile.split("/").at(-1);
@@ -120,12 +131,16 @@ export function fileTree(
         const stem = Array.from(dot > 0 ? name.slice(0, dot) : name);
         const ext = dot > 0 ? name.slice(dot) : "";
         let label = "…" + ext;
-        for (let n = 1; n < stem.length; n++) {
+        let low = 1, high = stem.length - 1;
+        while (low <= high) {
+          const n = Math.floor((low + high) / 2);
           const end = Math.floor(n * 0.4);
           const candidate =
             stem.slice(0, n - end).join("") + "…" + stem.slice(stem.length - end).join("") + ext;
-          if (!fits(candidate)) break;
-          label = candidate;
+          if (fits(candidate)) {
+            label = candidate;
+            low = n + 1;
+          } else high = n - 1;
         }
         content.dataset.label = label;
         continue;

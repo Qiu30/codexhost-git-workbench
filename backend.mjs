@@ -32,9 +32,9 @@ async function git(cwd, args, allowMissing = false, encoding = "utf8", timeout =
         env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" },
       },
     );
-    const { stdout } = input === undefined
-      ? await job
-      : (await Promise.all([job, pipeline([input], job.child.stdin)]))[0];
+    if (input === undefined) return (await job).stdout;
+    const chunks = typeof input === "function" ? input(job.child.stdout) : [input];
+    const [{ stdout }] = await Promise.all([job, pipeline(chunks, job.child.stdin)]);
     return stdout;
   } catch (error) {
     if (allowMissing && error.code === 1) return "";
@@ -44,10 +44,17 @@ async function git(cwd, args, allowMissing = false, encoding = "utf8", timeout =
   }
 }
 
+let lastRoot;
+async function repositoryRoot(cwd) {
+  const root = (await git(cwd, ["rev-parse", "--show-toplevel"])).trimEnd();
+  lastRoot = root;
+  return root;
+}
+
 async function repository(cwd) {
   let root;
   try {
-    root = (await git(cwd, ["rev-parse", "--show-toplevel"])).trimEnd();
+    root = await repositoryRoot(cwd);
   } catch (error) {
     if (error.stderr?.includes("not a git repository")) return null;
     throw error;
@@ -159,8 +166,13 @@ async function history(cwd, { tip, head, query, author, skip, exclude }) {
   return { commits: commits.slice(0, pageSize), more: commits.length > pageSize };
 }
 
+// Only retain the most recently displayed lists. Object IDs stay in the backend.
+let lastCommit, lastChanges;
+const blobs = Symbol("blobs");
+
 async function commit(cwd, { sha }) {
   if (!oidPattern.test(sha)) throw new Error("提交 ID 无效");
+  if (lastCommit?.cwd === cwd && lastCommit.detail.sha === sha) return lastCommit.detail;
   const [parents, author, email, time, committer, committed, message] = (
     await git(cwd, [
       "show",
@@ -182,7 +194,7 @@ async function commit(cwd, { sha }) {
     ...(base ? [base] : []),
     sha,
   ]);
-  return {
+  const detail = {
     sha,
     author,
     email,
@@ -196,6 +208,8 @@ async function commit(cwd, { sha }) {
     added: files.reduce((sum, f) => sum + f.added, 0),
     removed: files.reduce((sum, f) => sum + f.removed, 0),
   };
+  lastCommit = { cwd, detail };
+  return detail;
 }
 
 async function changedFiles(cwd, args) {
@@ -203,6 +217,7 @@ async function changedFiles(cwd, args) {
     await git(cwd, [
       ...args,
       "--raw",
+      "--no-abbrev",
       "--numstat",
       "--no-ext-diff",
       "--no-textconv",
@@ -218,7 +233,7 @@ async function changedFiles(cwd, args) {
     const raw = fields[index++].split(" ");
     const status = raw.at(-1)[0];
     const oldPath = "RC".includes(status) ? fields[index++] : null;
-    const file = { path: fields[index++], status, oldPath };
+    const file = { path: fields[index++], status, oldPath, [blobs]: [raw[2], raw[3]] };
     if (raw[0] === ":160000" || raw[1] === "160000") file.submodule = true;
     files.push(file);
   }
@@ -230,6 +245,19 @@ async function changedFiles(cwd, args) {
     file.removed = file.binary ? 0 : Number(minus);
   }
   return files;
+}
+
+async function changeCount(cwd) {
+  const status = await git(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+  let count = 0;
+  for (let i = 0; i < status.length; i++) {
+    const renamed = /[RC]/.test(status.slice(i, i + 2));
+    i = status.indexOf("\0", i);
+    // With -z a rename or copy has a second path, not a second status entry.
+    if (renamed) i = status.indexOf("\0", i + 1);
+    count++;
+  }
+  return count;
 }
 
 async function changes(cwd) {
@@ -246,11 +274,13 @@ async function changes(cwd) {
   );
   const group = (list, scope) =>
     list.filter((f) => !conflicts.has(f.path)).map((f) => ({ ...f, scope }));
-  return [
+  const files = [
     ...Array.from(conflicts, (path) => ({ path, status: "U", scope: "conflict" })),
     ...group(working, "working"),
     ...group(staged, "staged"),
   ];
+  lastChanges = { cwd, files: files.slice(0, 3000) };
+  return files;
 }
 
 async function untracked(cwd, { limit = 0, skip = 0, query = "" }) {
@@ -263,7 +293,13 @@ async function untracked(cwd, { limit = 0, skip = 0, query = "" }) {
     typeof query !== "string"
   )
     throw new Error("未跟踪文件查询参数无效");
-  const names = (await git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"])).split("\0");
+  const output = await git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]);
+  if (!limit && !query) {
+    let total = 0;
+    for (let i = output.indexOf("\0"); i !== -1; i = output.indexOf("\0", i + 1)) total++;
+    return { total, count: total, paths: [] };
+  }
+  const names = output.split("\0");
   names.pop();
   const needle = query.toLowerCase();
   const matches = needle ? names.filter((name) => name.toLowerCase().includes(needle)) : names;
@@ -274,23 +310,49 @@ const maxBytes = 384 * 1024;
 class PreviewUnavailable extends Error {}
 const sizeHint = "文件过大，暂不预览（单侧最多 384 KiB 或 6,000 行）";
 
-async function readVersion(root, rev, path) {
-  if (rev === null) return null;
-  let bytes;
-  if (rev === "working") {
-    const name = join(root, path);
-    const stat = await lstat(name);
-    if (!stat.isFile()) throw new PreviewUnavailable("不预览符号链接或特殊文件");
-    if (stat.size > maxBytes) throw new PreviewUnavailable(sizeHint);
-    const rel = relative(await realpath(root), await realpath(name));
-    if (isAbsolute(rel) || rel.startsWith(".." + sep)) throw new Error("文件不在仓库内");
-    bytes = await readFile(name);
-  } else {
-    const spec = rev + ":" + path;
-    if (Number(await git(root, ["cat-file", "-s", spec])) > maxBytes)
-      throw new PreviewUnavailable(sizeHint);
-    bytes = await git(root, ["cat-file", "blob", spec], false, "buffer");
+async function workingBytes(root, path) {
+  const name = join(root, path);
+  const stat = await lstat(name);
+  if (!stat.isFile()) throw new PreviewUnavailable("不预览符号链接或特殊文件");
+  if (stat.size > maxBytes) throw new PreviewUnavailable(sizeHint);
+  const rel = relative(await realpath(root), await realpath(name));
+  if (isAbsolute(rel) || rel.startsWith(".." + sep)) throw new Error("文件不在仓库内");
+  return readFile(name);
+}
+
+// Check both sizes before requesting content, using one short-lived Git process per preview.
+async function readBlobs(root, specs) {
+  if (!specs.length) return [];
+  const objects = [];
+  let offset = 0;
+  async function* commands(stdout) {
+    yield specs.map((spec) => "info " + spec + "\0").join("");
+    let header = "";
+    for await (const chunk of stdout.iterator({ destroyOnReturn: false })) {
+      header += chunk.toString("ascii");
+      if (header.split("\n").length > specs.length) break;
+    }
+    offset = header.length;
+    for (const row of header.trimEnd().split("\n")) {
+      const [oid, type, size] = row.split(" ");
+      if (type !== "blob" || !oidPattern.test(oid))
+        throw new PreviewUnavailable("文件状态已改变，请刷新变更列表");
+      if (Number(size) > maxBytes) throw new PreviewUnavailable(sizeHint);
+      objects.push({ oid, size: Number(size) });
+    }
+    // Pin each resolved object so an index update cannot bypass the size check.
+    yield objects.map(({ oid }) => "contents " + oid + "\0").join("");
   }
+  const data = await git(root, ["cat-file", "--batch-command", "-z"], false, "buffer", 15000, commands);
+  return objects.map(({ oid, size }) => {
+    const start = data.indexOf(10, offset) + 1;
+    offset = start + size + 1;
+    return { oid, bytes: data.subarray(start, start + size) };
+  });
+}
+
+function textVersion(path, bytes) {
+  if (!bytes) return null;
   if (bytes.includes(0)) throw new PreviewUnavailable("二进制文件，无法显示文本差异");
   const text = bytes.toString("utf8");
   if (text.includes("\uFFFD") && !Buffer.from(text).equals(bytes))
@@ -300,18 +362,25 @@ async function readVersion(root, rev, path) {
   if (lines.length - Number(contents.endsWith("\n")) > 6000) throw new PreviewUnavailable(sizeHint);
   if (lines.some((line) => line.length > 16000))
     throw new PreviewUnavailable("单行超过 16,000 个字符，暂不预览");
-  return { file: { name: path, contents }, bytes };
+  return { name: path, contents };
 }
 
 async function annotate(root, version, lines, commits, noHistory) {
   if (!lines.length) return [];
   if (noHistory) return lines.map(([start, end]) => [start, end - start + 1, null]);
-  const { rev, path, checksum } = version;
-  const local = checksum !== undefined;
+  const { rev, path } = version;
+  const local = rev === "" || rev === "working";
   const spans = lines.flatMap(([start, end]) => ["-L", start + "," + end]);
   // Preserve CRLF and distinguish the index from the worktree. Committed sides need no blob read.
-  const input = local ? (await readVersion(root, rev, path)).bytes : undefined;
-  if (input && crc32(input) !== checksum) throw new Error("文件内容已改变，请刷新差异");
+  let input;
+  if (rev === "working") {
+    input = await workingBytes(root, path);
+    if (crc32(input) !== version.checksum) throw new Error("文件内容已改变，请刷新差异");
+  } else if (rev === "") {
+    const [index] = await readBlobs(root, [":" + path]);
+    if (index.oid !== version.oid) throw new Error("暂存内容已改变，请刷新差异");
+    input = index.bytes;
+  }
   const raw = await git(
     root,
     ["blame", "--incremental", ...spans, ...(local ? ["--contents", "-"] : [rev]), "--", path],
@@ -340,16 +409,10 @@ async function annotate(root, version, lines, commits, noHistory) {
 
 // A later hunk expansion reuses the validated paths without retaining blobs or rescanning the repo.
 const previews = new Map();
-function revision(rev, version) {
-  if (!version) return null;
-  const { file, bytes } = version;
-  const local = rev === "" || rev === "working";
-  return { rev, path: file.name, checksum: local ? crc32(bytes) : undefined };
-}
 
-async function diff(cwd, { sha, scope, path }) {
+async function diff(cwd, { sha, scope, path, previous, refresh }) {
   if (typeof path !== "string" || !path || path.includes("\0")) throw new Error("文件路径无效");
-  const root = (await git(cwd, ["rev-parse", "--show-toplevel"])).trimEnd();
+  const root = cwd === lastRoot ? cwd : await repositoryRoot(cwd);
   let file, before, after;
   if (scope === "commit") {
     const detail = await commit(root, { sha });
@@ -361,7 +424,9 @@ async function diff(cwd, { sha, scope, path }) {
     if (name === path + "\0") file = { status: "A", path };
     after = "working";
   } else {
-    file = (await changes(root)).find((f) => f.scope === scope && f.path === path);
+    const match = (f) => f.scope === scope && f.path === path;
+    if (!refresh && lastChanges?.cwd === root) file = lastChanges.files.find(match);
+    if (!file) file = (await changes(root)).find(match);
     before = scope === "staged" ? "HEAD" : "";
     after = scope === "staged" ? "" : "working";
   }
@@ -373,23 +438,46 @@ async function diff(cwd, { sha, scope, path }) {
   const updated = file.status === "D" ? null : after;
   const oldPath = file.oldPath ?? path;
   try {
-    const [left, right] = await Promise.all([
-      readVersion(root, original, oldPath),
-      readVersion(root, updated, path),
-    ]);
+    const [oldId, newId] = file[blobs] ?? [];
+    const leftId = original === null ? undefined : oldId;
+    const rightId = updated === null || updated === "working" ? undefined : newId;
+    const disk = updated === "working" ? await workingBytes(root, path) : null;
+    const checksum = disk && crc32(disk);
+    const prior = previews.get(previous);
+    // Reuse only after a fresh scan. Direct file opens resolve HEAD and the index live.
+    if (
+      prior?.cwd === cwd && prior.scope === scope && prior.file !== file &&
+      prior.file.path === path && prior.file.oldPath === file.oldPath &&
+      prior.file.status === file.status && prior.sha === sha &&
+      prior.before?.oid === leftId && prior.after?.oid === rightId &&
+      (!disk || prior.after?.checksum === checksum)
+    ) {
+      prior.file = file;
+      return { unchanged: true };
+    }
+    const specs = [];
+    if (leftId) specs.push(scope === "commit" ? leftId : original + ":" + oldPath);
+    if (rightId) specs.push(scope === "commit" ? rightId : updated + ":" + path);
+    const objects = await readBlobs(root, specs);
+    const left = leftId ? objects.shift() : null;
+    const right = rightId ? objects.shift() : null;
+    const oldFile = textVersion(oldPath, left?.bytes);
+    const newFile = textVersion(path, right?.bytes ?? disk);
     const preview = randomUUID();
     if (previews.size >= 16) previews.delete(previews.keys().next().value);
     previews.set(preview, {
       cwd,
       root,
       scope,
-      before: revision(original, left),
-      after: revision(updated, right),
+      file,
+      sha,
+      before: left && { rev: original, path: oldPath, oid: left.oid },
+      after: newFile && { rev: updated, path, oid: right?.oid, checksum },
     });
     return {
       preview,
-      oldFile: left?.file ?? null,
-      newFile: right?.file ?? null,
+      oldFile,
+      newFile,
       status: file.status,
       base: before || null,
     };
@@ -434,6 +522,7 @@ export function activate(ctx) {
     repository,
     history,
     commit,
+    changeCount,
     changes,
     untracked,
     diff,

@@ -16,6 +16,7 @@ export function commitLog(find, onSelect, loadMore) {
     selected,
     head,
     refs,
+    lastStep,
     filtered;
   const options = {
     count: 0,
@@ -36,8 +37,24 @@ export function commitLog(find, onSelect, loadMore) {
     rows.classList.toggle("gw-dense", maxLanes > 10);
     rows.style.setProperty("--lanes", (filtered ? 0 : 16 + step * (maxLanes - 1)) + "px");
     rows.style.height = virtual.getTotalSize() + "px";
-    rows.innerHTML = items
-      .map(({ index, start }) => {
+    // The virtual window is contiguous. Only a change in lane spacing invalidates retained SVGs.
+    if (!items.length || step !== lastStep) rows.replaceChildren();
+    lastStep = step;
+    if (!items.length) return;
+    const first = items[0].index;
+    const last = items.at(-1).index;
+    while (rows.firstElementChild && +rows.firstElementChild.dataset.index < first)
+      rows.firstElementChild.remove();
+    while (rows.lastElementChild && +rows.lastElementChild.dataset.index > last)
+      rows.lastElementChild.remove();
+    const prepend = rows.firstElementChild ? +rows.firstElementChild.dataset.index - first : 0;
+    const append = prepend + rows.childElementCount;
+    if (prepend) rows.insertAdjacentHTML("afterbegin", html(items.slice(0, prepend)));
+    if (append < items.length) rows.insertAdjacentHTML("beforeend", html(items.slice(append)));
+    if (last >= list.length - 5 && scroll.clientHeight) loadMore();
+
+    function html(visible) {
+      return visible.map(({ index, start }) => {
         const { commit: c, graph } = list[index];
         const tags = refs.get(c.sha) ?? [];
         const tip = tags.map((r) => r.name).join(", ");
@@ -59,9 +76,8 @@ export function commitLog(find, onSelect, loadMore) {
         }
         <time title="${date(c.time, true)} · ${c.sha}">${date(c.time)}</time>
       </div>`;
-      })
-      .join("");
-    if (items.length && items.at(-1).index >= list.length - 5 && scroll.clientHeight) loadMore();
+      }).join("");
+    }
   }
 
   function select(index, focus = false) {
@@ -69,8 +85,8 @@ export function commitLog(find, onSelect, loadMore) {
     if (!item) return;
     selected = item.commit.sha;
     if (focus) virtual.scrollToIndex(index, { align: "auto" });
-    for (const row of rows.children)
-      row.setAttribute("aria-selected", String(+row.dataset.index === index));
+    rows.querySelector('[aria-selected="true"]')?.setAttribute("aria-selected", "false");
+    rows.querySelector('[data-index="' + index + '"]')?.setAttribute("aria-selected", "true");
     onSelect(selected, focus);
   }
   scroll.onclick = (event) => {
@@ -92,6 +108,7 @@ export function commitLog(find, onSelect, loadMore) {
       return list.length;
     },
     reset(repo, simple) {
+      rows.replaceChildren();
       selected = null;
       head = repo.head;
       refs = repo.bySha;

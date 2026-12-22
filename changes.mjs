@@ -23,7 +23,7 @@ export function changeTree(host, files, prefs, selected, onSelect, expanded, onE
   return fileTree(host, files, prefs, { roots, selected, onSelect, expanded, onExpand, states });
 }
 
-export function localChanges(find, action, invoke, open, notify, preview, prefs) {
+export function localChanges(find, action, invoke, review, notify, preview, prefs) {
   const panel = find(".gw-local");
   const host = find(".gw-local-tree");
   const search = find(".gw-local-list input");
@@ -40,24 +40,29 @@ export function localChanges(find, action, invoke, open, notify, preview, prefs)
     skip = 0,
     browsing = false,
     loading = false;
-  let expanded;
-  const show = (path) => open(list, files.get(path));
-  preview.onExpand(() => open(list, files.get(selected), null, true));
+  let expanded, focusTimer;
+  let changed = 0;
+  const show = (path) => review.open(list, files.get(path));
+  preview.onExpand(() => review.open(list, files.get(selected), null, true));
   bindOpen(host, show);
 
   function select(path) {
     const file = files.get(path);
     selected = file && path;
-    if (file) preview.show(file);
-    else preview.clear();
+    if (!file) return preview.clear();
+    review.whenUncovered(() => {
+      if (!panel.hidden && !prefs.closed && selected === path) preview.show(file);
+    });
+  }
+
+  function updateCount(n, failed) {
+    number.textContent = failed ? "!" : n ? n.toLocaleString() : "";
+    wip.hidden = !n;
+    wip.querySelector("small").textContent = n.toLocaleString() + " 个文件";
   }
 
   function update(force = false, refreshPreview = false) {
-    const changed = new Set(tracked.map((f) => f.path)).size;
-    const n = changed + (total ?? 0);
-    number.textContent = error || untrackedError ? "!" : n ? n.toLocaleString() : "";
-    wip.hidden = !n;
-    wip.querySelector("small").textContent = n.toLocaleString() + " 个文件";
+    updateCount(changed + (total ?? 0), error || untrackedError);
     if (panel.hidden) return;
     browse.textContent = untrackedError
       ? "重试读取未跟踪文件"
@@ -74,9 +79,24 @@ export function localChanges(find, action, invoke, open, notify, preview, prefs)
     action("older").disabled = !skip;
     action("newer").disabled = skip + pageSize >= count;
     const needle = search.value.trim().toLowerCase();
-    const next = tracked.filter((f) => f.path.toLowerCase().includes(needle)).concat(extra);
+    let next = needle ? tracked.filter((f) => f.path.toLowerCase().includes(needle)) : tracked;
+    if (extra.length) next = next.concat(extra);
     // A focus refresh must not replace the tree between the clicks of a double-click.
-    if (!force && tree && JSON.stringify(list) === JSON.stringify(next)) {
+    const sameRow = (file, i) => {
+      const prior = list[i];
+      return (
+        file === prior ||
+        (file.path === prior.path &&
+          file.scope === prior.scope &&
+          file.status === prior.status &&
+          file.oldPath === prior.oldPath &&
+          file.added === prior.added &&
+          file.removed === prior.removed &&
+          file.binary === prior.binary &&
+          file.submodule === prior.submodule)
+      );
+    };
+    if (!force && tree && list.length === next.length && next.every(sameRow)) {
       if (refreshPreview && selected) select(selected);
       return;
     }
@@ -138,14 +158,26 @@ export function localChanges(find, action, invoke, open, notify, preview, prefs)
       extra = [];
       notify("未跟踪文件读取失败：" + e.message);
     }
-    update();
+    if (!loading) update();
   }
 
   async function refresh() {
     if (!repo) return;
+    clearTimeout(focusTimer);
     const id = ++revision;
+    if (panel.hidden) {
+      try {
+        const count = await invoke("changeCount");
+        if (revision === id) updateCount(count);
+      } catch (e) {
+        if (revision !== id) return;
+        updateCount(0, true);
+        notify("读取变更数量失败：" + e.message);
+      }
+      return;
+    }
     loading = true;
-    scanUntracked();
+    const untracked = scanUntracked();
     try {
       const rows = await invoke("changes");
       if (revision !== id) return;
@@ -157,8 +189,12 @@ export function localChanges(find, action, invoke, open, notify, preview, prefs)
       error = "变更读取失败：" + e.message;
       notify(error);
     }
+    await untracked;
+    if (revision !== id) return;
     loading = false;
+    changed = new Set(tracked.map((f) => f.path)).size;
     update(false, true);
+    review.refreshLocal();
   }
 
   browse.onclick = () => {
@@ -197,7 +233,13 @@ export function localChanges(find, action, invoke, open, notify, preview, prefs)
   };
   return {
     refresh,
-    update,
+    onFocus() {
+      if (!repo) return;
+      clearTimeout(focusTimer);
+      focusTimer = setTimeout(() => {
+        if (!prefs.closed) refresh();
+      }, 120);
+    },
     redraw() {
       expanded = undefined;
       if (!panel.hidden) update(true);
@@ -210,11 +252,13 @@ export function localChanges(find, action, invoke, open, notify, preview, prefs)
       revision++;
       scan++;
       clearTimeout(delay);
+      clearTimeout(focusTimer);
       tree?.cleanUp();
       tree = null;
       repo = next;
       files.clear();
       loading = false;
+      changed = 0;
       expanded = selected = error = untrackedError = total = undefined;
       number.textContent = search.value = "";
       browsing = false;

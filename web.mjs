@@ -52,7 +52,7 @@ export function activate(api) {
     action("changes").setAttribute("aria-pressed", String(next));
     body.hidden = next || !status.hidden;
     local.hidden = !next || !status.hidden;
-    if (!local.hidden) changes.update();
+    if (!local.hidden) changes.refresh();
   }
 
   function showStatus(text, loading = false) {
@@ -253,6 +253,7 @@ export function activate(api) {
     const id = revision;
     if (!working && sha !== currentSha && !review.isTurn()) review.reset();
     if (!keyboard) panes.show("right");
+    if (currentSha === sha && cache.has(sha)) return;
     currentSha = sha;
     files.clear("读取变更中…");
     try {
@@ -275,7 +276,6 @@ export function activate(api) {
     ) {
       if (session.running && !next.running && !prefs.closed) {
         changes.refresh();
-        review.refreshLocal();
       }
       session = next;
       return;
@@ -309,8 +309,8 @@ export function activate(api) {
       }
     });
     review = setupReview(api, root, prefs, save, () => repo, panes, jumpToCommit);
-    const preview = mountDiff(find(".gw-preview"), api, prefs, save, jumpToCommit);
-    changes = localChanges(find, action, invoke, review.open, notify, preview, prefs);
+    const preview = mountDiff(find(".gw-preview"), api, prefs, save, jumpToCommit, () => repo);
+    changes = localChanges(find, action, invoke, review, notify, preview, prefs);
     files = filePanel(find, action, prefs, save, review.open);
     sync = setupSync(
       api,
@@ -364,15 +364,12 @@ export function activate(api) {
       log.dispose();
     });
     action("refresh").onclick = () => inspect();
-    action("changes").onclick = action("wip").onclick = () => {
-      showTab(true);
-      changes.refresh();
-    };
+    action("changes").onclick = action("wip").onclick = () => showTab(true);
     action("history").onclick = () => showTab(false);
     window.addEventListener(
       "focus",
       () => {
-        if (!prefs.closed) changes.refresh();
+        if (!prefs.closed) changes.onFocus();
       },
       { signal: api.signal },
     );

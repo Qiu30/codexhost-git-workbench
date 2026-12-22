@@ -46,7 +46,7 @@ function registerGrammars(assets) {
   }
 }
 
-export function mountDiff(container, api, prefs, save, jumpToCommit, review = false) {
+export function mountDiff(container, api, prefs, save, jumpToCommit, getRepo, review = false) {
   registerGrammars(api.assets);
   const root = document.createElement("div");
   root.className = review ? "gw-diff gd-review" : "gw-diff gd-inline";
@@ -152,9 +152,9 @@ export function mountDiff(container, api, prefs, save, jumpToCommit, review = fa
     return { top: content.scrollTop, pos, mode, blame: blame.enabled() };
   }
 
-  async function load(state) {
-    const id = ++revision;
-    const { path, scope = "commit", sha, cwd, fragments } = target;
+  function prepare(state) {
+    const { path, scope = "commit", sha, fragments } = target;
+    target.preview = undefined;
     blame.clear();
     discardViews();
     versions.hidden = true;
@@ -176,9 +176,22 @@ export function mountDiff(container, api, prefs, save, jumpToCommit, review = fa
     content.scrollTop = 0;
     message("正在读取代码差异…");
     layout();
+  }
+
+  async function load(state, previous, refresh = false) {
+    const id = ++revision;
+    const { path, scope = "commit", sha, cwd, fragments } = target;
+    if (!previous) prepare(state);
     try {
-      const data = fragments?.[0] ?? (await api.backend.invoke("diff", { cwd, sha, scope, path }));
+      const data = fragments?.[0] ??
+        (await api.backend.invoke("diff", { cwd, sha, scope, path, previous, refresh }));
       if (id !== revision || api.signal.aborted) return;
+      if (data.unchanged) return;
+      if (previous) {
+        state = snapshot();
+        prepare(state);
+      }
+      target.preview = data.preview;
       if (data.notice) return message(data.notice);
       const { oldFile, newFile, base, status } = data;
       if (!fragments && scope === "commit")
@@ -254,12 +267,15 @@ export function mountDiff(container, api, prefs, save, jumpToCommit, review = fa
       versions.hidden = !review || style !== "split";
       if (state?.top) content.scrollTop = state.top;
     } catch (error) {
-      if (id === revision && !api.signal.aborted) message(error.message);
+      if (id !== revision || api.signal.aborted) return;
+      if (previous) prepare(state);
+      target.preview = undefined;
+      message(error.message);
     }
   }
   action("up").onclick = () => jump(-1);
   action("down").onclick = () => jump(1);
-  action("reload").onclick = () => load(snapshot());
+  action("reload").onclick = () => load(snapshot(), undefined, true);
   if (review) {
     for (const key of ["wrap", "all", "whitespace"]) {
       const btn = action(key);
@@ -286,7 +302,9 @@ export function mountDiff(container, api, prefs, save, jumpToCommit, review = fa
       action("copy").title = e.message;
     }
   };
-  const size = new ResizeObserver(layout);
+  const size = new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width) layout();
+  });
   size.observe(root);
   const colors = new MutationObserver(() => {
     for (const view of views) view.setThemeType(theme());
@@ -303,16 +321,18 @@ export function mountDiff(container, api, prefs, save, jumpToCommit, review = fa
   clear();
   return {
     show(file, sha = null, state) {
-      const cwd = api.session.getActive().cwd;
+      const cwd = getRepo()?.root;
       if (
-        !state &&
-        blame.enabled() &&
+        target?.preview &&
+        !file.fragments &&
         target.cwd === cwd &&
         target.sha === sha &&
         target.path === file.path &&
         target.scope === file.scope
-      )
-        state = snapshot();
+      ) {
+        load(state ?? snapshot(), target.preview);
+        return;
+      }
       target = { ...file, cwd, sha };
       load(state);
     },

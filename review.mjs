@@ -5,11 +5,11 @@ import { mountDiff } from "./diff.mjs";
 export function setupReview(api, root, prefs, save, getRepo, panes, jumpToCommit) {
   const find = (s) => root.querySelector(s);
   const action = (id) => find('.gr-bar [data-act="' + id + '"]');
-  const diff = mountDiff(find(".gr-view"), api, prefs, save, jumpToCommit, true);
+  const diff = mountDiff(find(".gr-view"), api, prefs, save, jumpToCommit, getRepo, true);
   const main = find(".gr-review");
   const grip = find(".gr-grip");
   const host = find(".gr-tree");
-  let tree, files, order, sha, returnFocus, wasMaximized;
+  let tree, files, order, sha, returnFocus, wasMaximized, pendingPreview;
   let history = [],
     cursor = -1,
     drawer = false;
@@ -35,6 +35,10 @@ export function setupReview(api, root, prefs, save, getRepo, panes, jumpToCommit
     if (restoreFocus) returnFocus?.focus({ preventScroll: true });
     returnFocus = null;
     diff.clear();
+    if (pendingPreview) {
+      queueMicrotask(pendingPreview);
+      pendingPreview = null;
+    }
   }
 
   function resize() {
@@ -198,6 +202,10 @@ export function setupReview(api, root, prefs, save, getRepo, panes, jumpToCommit
   });
   return {
     open,
+    whenUncovered(show) {
+      if (isOpen()) pendingPreview = show;
+      else show();
+    },
     isTurn: () => turn,
     reset,
     redraw() {
