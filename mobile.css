@@ -1,0 +1,107 @@
+.git-wb .gw-pages,
+.git-wb.gw-mobile .gw-bar :is([data-act="right"], .gw-repo),
+.git-wb.gw-mobile .gw-local > :is(.gw-local-grip, .gw-preview),
+.git-wb.gw-mobile .gw-history .gw-author,
+.git-wb.gw-compact .gw-bar :is(.gw-tab, [data-act="refresh"], [data-act="tree-options"], [data-act="left"]),
+.git-wb.gw-mobile.gw-reviewing:not(.gw-closed) .gw-bar > :is(.gw-bar-start, [data-act="tree-options"]),
+.git-wb.gw-mobile.gw-reviewing .gr-bar :is([data-act="back"], [data-act="forward"]) {
+  display: none;
+}
+.git-wb.gw-mobile .gw-bar {
+  gap: 1px;
+  padding-inline: 3px;
+  overflow-x: auto;
+}
+.git-wb.gw-mobile .gw-grip {
+  height: 10px;
+  background: linear-gradient(var(--gw-muted), var(--gw-muted)) center 1px / 32px 3px no-repeat;
+}
+.git-wb.gw-mobile .gw-bar button {
+  min-height: 34px;
+  padding-inline: 4px;
+}
+.git-wb.gw-mobile:not(.gw-closed) .gw-bar .gw-brand-label {
+  font-size: 0;
+  gap: 0;
+}
+.git-wb.gw-mobile .gw-bar-start {
+  padding-left: 0;
+  flex-basis: auto;
+}
+.git-wb.gw-compact:not(.gw-closed,.gw-remote,.gw-reviewing) .gw-pages {
+  display: block;
+  height: 34px;
+  font: inherit;
+  color: var(--gw-brand);
+  background: var(--gw-bg);
+  border: 0;
+}
+.git-wb.gw-mobile .gw-local {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr) !important;
+}
+.git-wb.gw-mobile .gw-scroll {
+  position: relative;
+  overflow-anchor: none;
+}
+.git-wb.gw-mobile .gw-rows {
+  min-width: 0;
+}
+.git-wb.gw-mobile .gw-row::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  flex: none;
+  margin: 0 4px;
+  border: solid var(--gw-muted);
+  border-width: 0 1px 1px 0;
+  transform: rotate(-45deg);
+}
+.git-wb.gw-mobile .gw-row[aria-expanded="true"]::after {
+  transform: rotate(45deg);
+}
+.git-wb.gw-mobile .gw-row {
+  height: 38px;
+}
+.git-wb.gw-mobile .gw-row .gw-rail svg {
+  transform: scaleY(calc(38 / 26));
+}
+.git-wb.gw-mobile .gw-body .gw-scroll .gw-side.gw-inline {
+  display: grid;
+  position: absolute;
+  inset: auto 0 auto 12px;
+  height: 218px;
+  grid-template-rows: minmax(0, 1fr) 56px !important;
+  border-left: 2px solid var(--gw-sel);
+  border-bottom: 1px solid var(--gw-line);
+  z-index: 1;
+}
+.git-wb.gw-mobile .gw-side:not(.gw-inline),
+.git-wb.gw-mobile .gw-side .gw-horizontal,
+.git-wb.gw-mobile .gw-file-info {
+  display: none;
+}
+.git-wb.gw-mobile .gr-bar :is([data-act="previous"], [data-act="next"], .gr-index) {
+  display: inline-flex;
+}
+.git-wb.gw-mobile.gw-reviewing > :is(.gw-body, .gw-local) {
+  max-height: calc(var(--gw-underlay) - var(--gw-bar-height) - 1px);
+}
+.git-wb.gw-mobile.gw-grow-review:not(.gw-max, .gw-closed) {
+  min-height: 75dvh;
+}
+.git-wb.gw-mobile .gd-review .gd-content {
+  overscroll-behavior-y: contain;
+}
+.git-wb.gw-mobile .gd-review .gd-name {
+  touch-action: none;
+}
+.git-wb.gw-mobile .gr-review[data-pull]::after {
+  content: attr(data-pull);
+  position: absolute;
+  inset: 0 0 auto;
+  text-align: center;
+  color: var(--gw-brand);
+  background: var(--gw-bg);
+  pointer-events: none;
+  z-index: 3;
+}

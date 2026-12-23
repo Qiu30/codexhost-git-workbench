@@ -21,6 +21,11 @@ export function setupReview(api, root, prefs, save, getRepo, panes, jumpToCommit
     returnFocus = document.activeElement;
     if (returnFocus?.shadowRoot?.activeElement) returnFocus = returnFocus.shadowRoot.activeElement;
     wasMaximized = panes.maximized;
+    if (root.classList.contains("gw-mobile")) {
+      // Growing the hidden virtual list would clamp its scroll position near the end.
+      root.style.setProperty("--gw-underlay", root.clientHeight + "px");
+      root.classList.toggle("gw-grow-review", !turn && root.clientHeight < 320);
+    }
     root.classList.add("gw-reviewing");
     if (expand && !wasMaximized) panes.setMaximized(true);
     resize();
@@ -30,7 +35,8 @@ export function setupReview(api, root, prefs, save, getRepo, panes, jumpToCommit
   function leave() {
     if (!isOpen()) return;
     const restoreFocus = root.contains(document.activeElement);
-    root.classList.remove("gw-reviewing");
+    root.classList.remove("gw-reviewing", "gw-grow-review");
+    root.style.removeProperty("--gw-underlay");
     if (!prefs.closed && panes.maximized !== wasMaximized) panes.setMaximized(wasMaximized);
     if (restoreFocus) returnFocus?.focus({ preventScroll: true });
     returnFocus = null;

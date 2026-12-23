@@ -66,7 +66,7 @@ const bundle = {
       write: false,
     })
   ).outputFiles[0].contents,
-  "panel.css": Buffer.concat([readFileSync("panel.css"), readFileSync("diff.css")]),
+  "panel.css": Buffer.concat(["panel.css", "diff.css", "mobile.css"].map((path) => readFileSync(path))),
   "THIRD_PARTY_NOTICES.txt": Buffer.from(
     "Graph adapted from codex-host/apps/web-ui, git-graph-layout.ts\n" + notices,
   ),

@@ -42,6 +42,7 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
     loading = false;
   let expanded, focusTimer;
   let changed = 0;
+  let mobile = false;
   const show = (path) => review.open(list, files.get(path));
   preview.onExpand(() => review.open(list, files.get(selected), null, true));
   bindOpen(host, show);
@@ -49,6 +50,7 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
   function select(path) {
     const file = files.get(path);
     selected = file && path;
+    if (mobile) return;
     if (!file) return preview.clear();
     review.whenUncovered(() => {
       if (!panel.hidden && !prefs.closed && selected === path) preview.show(file);
@@ -233,6 +235,11 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
   };
   return {
     refresh,
+    setMobile(value) {
+      mobile = value;
+      if (mobile) preview.clear();
+      else if (selected) select(selected);
+    },
     onFocus() {
       if (!repo) return;
       clearTimeout(focusTimer);

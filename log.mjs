@@ -11,6 +11,10 @@ export function commitLog(find, onSelect, loadMore) {
   const scroll = find(".gw-scroll");
   const rows = find(".gw-rows");
   const message = find(".gw-more");
+  const side = find(".gw-side");
+  const body = find(".gw-body");
+  let mobile = false, expanded = -1;
+  const rowHeight = () => mobile ? 38 : 26;
   let list = [],
     layout,
     selected,
@@ -21,7 +25,7 @@ export function commitLog(find, onSelect, loadMore) {
   const options = {
     count: 0,
     getScrollElement: () => scroll,
-    estimateSize: () => 26,
+    estimateSize: (index) => rowHeight() + (index === expanded ? side.offsetHeight : 0),
     overscan: 8,
     observeElementRect,
     observeElementOffset,
@@ -60,7 +64,7 @@ export function commitLog(find, onSelect, loadMore) {
         const tip = tags.map((r) => r.name).join(", ");
         const isHead = c.sha === head;
         return `<div class="gw-row" data-index="${index}" role="option" aria-selected="${selected === c.sha}"
-        style="top:${start}px">
+        ${mobile ? 'aria-expanded="' + (index === expanded) + '"' : ""} style="top:${start}px">
         <span class="gw-name" title="${escape(c.author)}">${escape(c.author)}</span>
         <span class="gw-rail">${filtered ? "" : drawGraph(graph, step, isHead, c.parents.length > 1)}</span>
         <span class="gw-subject" title="${escape(c.subject)}" data-head="${isHead}">${escape(c.subject)}</span>
@@ -80,10 +84,22 @@ export function commitLog(find, onSelect, loadMore) {
     }
   }
 
+  function expand(index) {
+    expanded = index;
+    side.classList.toggle("gw-inline", index >= 0);
+    side.style.top = index >= 0 ? (index + 1) * rowHeight() + "px" : "";
+    // Changing a row's size also changes the absolute offsets of retained rows.
+    rows.replaceChildren();
+    virtual.measure();
+    if (index >= 0) virtual.scrollToIndex(index, { align: "start" });
+  }
+
   function select(index, focus = false) {
     const item = list[index];
     if (!item) return;
     selected = item.commit.sha;
+    if (mobile && !focus) expand(expanded === index ? -1 : index);
+    else if (mobile && expanded >= 0 && expanded !== index) expand(index);
     if (focus) virtual.scrollToIndex(index, { align: "auto" });
     rows.querySelector('[aria-selected="true"]')?.setAttribute("aria-selected", "false");
     rows.querySelector('[data-index="' + index + '"]')?.setAttribute("aria-selected", "true");
@@ -94,6 +110,7 @@ export function commitLog(find, onSelect, loadMore) {
     if (row) select(+row.dataset.index);
   };
   scroll.onkeydown = (event) => {
+    if (side.contains(event.target)) return;
     if (!list.length || !["ArrowUp", "ArrowDown", "Enter"].includes(event.key)) return;
     event.preventDefault();
     const index = list.findIndex((item) => item.commit.sha === selected);
@@ -104,10 +121,19 @@ export function commitLog(find, onSelect, loadMore) {
   virtual._willUpdate();
   return {
     dispose,
+    setMobile(value) {
+      if (mobile === value) return;
+      const first = virtual.range?.startIndex ?? 0;
+      mobile = value;
+      (mobile ? scroll : body).append(side);
+      expand(-1);
+      scroll.scrollTop = first * rowHeight();
+    },
     get count() {
       return list.length;
     },
     reset(repo, simple) {
+      if (expanded >= 0) expand(-1);
       rows.replaceChildren();
       selected = null;
       head = repo.head;
@@ -134,6 +160,7 @@ export function commitLog(find, onSelect, loadMore) {
       const index = list.findIndex((item) => item.commit.sha === sha);
       if (index < 0) return false;
       select(index, true);
+      if (mobile && expanded !== index) expand(index);
       return true;
     },
     message(text, retry) {

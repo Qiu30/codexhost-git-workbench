@@ -85,9 +85,15 @@ function stats(file) {
 }
 
 export function bindOpen(host, open) {
-  host.ondblclick = (event) => {
+  function openRow(event) {
     const row = event.composedPath().find((el) => el.dataset?.gwFile !== undefined);
     if (row) open(row.dataset.gwFile);
+  }
+  host.addEventListener("click", (event) => {
+    if (host.closest(".gw-mobile")) openRow(event);
+  });
+  host.ondblclick = (event) => {
+    if (!host.closest(".gw-mobile")) openRow(event);
   };
   host.addEventListener(
     "keydown",

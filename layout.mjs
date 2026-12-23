@@ -26,6 +26,8 @@ export function setupLayout(root, find, action, prefs, save, refresh) {
   };
   function resize() {
     const width = root.clientWidth;
+    root.classList.toggle("gw-mobile", width < 600);
+    root.classList.toggle("gw-compact", width < 600 && (width < 356 || root.clientHeight <= 280));
     resizeLocal(width);
     const narrow = width < 760;
     const left = width >= 970 ? !prefs.hideLeft : overlay === "left";
@@ -160,7 +162,7 @@ export function setupLayout(root, find, action, prefs, save, refresh) {
     setMaximized,
     setClosed,
     show(target) {
-      overlay = target === "right" && root.clientWidth < 760 ? target : null;
+      overlay = target === "right" && root.clientWidth >= 600 && root.clientWidth < 760 ? target : null;
       if (target === "right" && prefs.hideRight && root.clientWidth >= 760) {
         prefs.hideRight = false;
         save();

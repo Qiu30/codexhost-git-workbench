@@ -1,5 +1,6 @@
 import { layout, icon, escape } from "./ui.mjs";
 import { setupLayout } from "./layout.mjs";
+import { setupMobile } from "./mobile.mjs";
 import { branchTree, filePanel, refPath } from "./trees.mjs";
 import { commitLog } from "./log.mjs";
 import { localChanges } from "./changes.mjs";
@@ -333,7 +334,7 @@ export function activate(api) {
     options.popoverTargetElement = menu;
     menu.onbeforetoggle = (event) => {
       if (event.newState !== "open") return;
-      const rect = options.getBoundingClientRect();
+      const rect = (options.offsetWidth ? options : find(".gw-pages")).getBoundingClientRect();
       menu.style.left = Math.max(4, rect.right - 232) + "px";
       const above = rect.top > innerHeight - rect.bottom;
       menu.style.top = above ? "auto" : rect.bottom + 3 + "px";
@@ -352,6 +353,7 @@ export function activate(api) {
       };
     }
     log = commitLog(find, selectCommit, loadMore);
+    setupMobile(api, root, find, action, log, changes);
     api.track(() => {
       clearTimeout(debounce);
       clearTimeout(saveTimer);
