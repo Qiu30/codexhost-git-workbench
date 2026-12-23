@@ -16,7 +16,7 @@ jobs:
       - name: Request official catalog sync
         shell: bash
         run: |
-          curl --fail-with-body --silent --show-error --max-time 60 --retry 1 \
+          curl --fail-with-body --silent --show-error --max-time 60 --retry 1 --retry-delay 65 \
             --request POST https://ext-stats.chost.dev/sync --output response.json || {
               cat response.json
               exit 1
