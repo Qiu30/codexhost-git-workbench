@@ -50,11 +50,11 @@ export function setupLayout(root, find, action, prefs, save, refresh) {
     root.style.height = (prefs.height ?? 358) + "px";
     root.classList.toggle("gw-closed", !!prefs.closed);
     root.classList.toggle("gw-max", maximized);
-    action("toggle").setAttribute("aria-expanded", String(!prefs.closed));
+    action("fold").setAttribute("aria-expanded", String(!prefs.closed));
     setButton(
       "fold",
-      prefs.closed ? "ChevronUp" : "ChevronDown",
-      prefs.closed ? "展开工作台" : "收起工作台",
+      prefs.closed ? "ChevronsUp" : "ChevronsDown",
+      prefs.closed ? "展开工作台 (Ctrl+Alt+J)" : "收起工作台 (Ctrl+Alt+J)",
     );
     setButton("maximize", maximized ? "Minimize2" : "Maximize2", maximized ? "还原" : "最大化");
     resize();
@@ -120,7 +120,17 @@ export function setupLayout(root, find, action, prefs, save, refresh) {
     save();
     if (!prefs.closed) refresh();
   }
-  action("toggle").onclick = action("fold").onclick = () => setClosed(!prefs.closed);
+  const toggle = () => setClosed(!prefs.closed);
+  action("fold").onclick = toggle;
+  function onKeyDown(event) {
+    if (
+      event.defaultPrevented || event.isComposing || !event.ctrlKey || !event.altKey ||
+      event.shiftKey || event.metaKey || event.code !== "KeyJ"
+    ) return;
+    event.preventDefault();
+    if (!event.repeat) toggle();
+  }
+  window.addEventListener("keydown", onKeyDown);
   function setMaximized(value) {
     maximized = value;
     render();
@@ -158,6 +168,7 @@ export function setupLayout(root, find, action, prefs, save, refresh) {
       resize();
     },
     dispose() {
+      window.removeEventListener("keydown", onKeyDown);
       observer.disconnect();
       columns.destroy();
       localColumns.destroy();

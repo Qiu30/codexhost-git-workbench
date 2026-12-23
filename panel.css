@@ -48,7 +48,7 @@
   display: none !important;
 }
 .git-wb.gw-closed
-  :is(.gw-body, .gw-local, .gw-status, .gw-grip, .gw-bar button:not(.gw-toggle, [data-act="fold"])),
+  :is(.gw-body, .gw-local, .gw-status, .gw-grip, .gw-bar button:not([data-act="fold"])),
 .git-wb.gw-working .gw-bar :is([data-act="left"], [data-act="right"]),
 .git-wb .gw-filtered .gw-wip,
 .git-wb.gw-max .gw-grip,
@@ -201,7 +201,37 @@
 .git-wb .gw-options:has([name="turnDiff"]:not(:checked)) label:has([name="turnDiff"]) ~ label {
   display: none;
 }
-.git-wb .gw-bar .gw-toggle {
+.git-wb .gw-bar-start {
+  display: flex;
+  padding-left: 5px;
+  align-items: center;
+  gap: inherit;
+  flex: 0 1 calc(50% - 24px);
+  min-width: min-content;
+}
+.git-wb.gw-reviewing .gw-bar-start {
+  flex-basis: auto;
+}
+.git-wb.gw-remote .gw-bar-start {
+  min-width: 0;
+}
+.git-wb .gw-bar [data-act="fold"] {
+  width: 36px;
+}
+.git-wb.gw-closed .gw-bar [data-act="fold"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+}
+.git-wb.gw-closed .gw-bar:hover {
+  background: var(--gw-hover);
+}
+.git-wb .gw-brand-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-weight: 650;
   color: var(--gw-fg);
   font-size: 13px;
@@ -325,6 +355,9 @@
   align-items: center;
   gap: 2px;
   min-width: 0;
+}
+.git-wb .gw-sync {
+  min-width: min-content;
 }
 .git-wb .gw-actions {
   margin-left: 5px;
@@ -511,7 +544,7 @@
 }
 .git-wb .gw-repo {
   font-weight: 550;
-  max-width: 28%;
+  max-width: 18cqw;
 }
 .git-wb .gw-body {
   position: relative;

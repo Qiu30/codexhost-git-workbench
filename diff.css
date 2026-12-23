@@ -262,7 +262,8 @@
 .git-wb .gr-bar,
 .git-wb.gw-reviewing:not(.gw-closed)
   .gw-bar
-  > :is(.gw-repo, .gw-head, .gw-push, [data-act="left"], [data-act="right"], [data-act="refresh"]) {
+  :is(.gw-repo, .gw-head, [data-act="left"], [data-act="right"], [data-act="refresh"]),
+.git-wb.gw-reviewing:not(.gw-closed) .gw-bar > .gw-push {
   display: none;
 }
 /* Keep virtualized rows measured while the review covers the original panes. */

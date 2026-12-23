@@ -7,7 +7,8 @@ import {
   Maximize2,
   Minimize2,
   ChevronDown,
-  ChevronUp,
+  ChevronsUp,
+  ChevronsDown,
   ChevronsDownUp,
   ChevronsUpDown,
   FolderTree,
@@ -47,7 +48,8 @@ const icons = {
   Maximize2,
   Minimize2,
   ChevronDown,
-  ChevronUp,
+  ChevronsUp,
+  ChevronsDown,
   ChevronsDownUp,
   ChevronsUpDown,
   FolderTree,
@@ -155,24 +157,27 @@ export function layout() {
   return `
     <div class="gw-grip" title="拖动调整高度"></div>
     <header class="gw-bar" tabindex="-1">
-      <button class="gw-toggle" data-act="toggle">${icon("GitBranch", 16)} Git</button>
-      <div class="gw-remote-info">
-        <strong>${icon("Cloud", 15)}远程工作区</strong>
-      </div>
-      <button class="gw-tab" data-act="history" aria-pressed="true">提交历史</button>
-      <button class="gw-tab" data-act="changes" aria-pressed="false">本地变更<small class="gw-number"></small></button>
-      <strong class="gw-repo"></strong>
-      <div class="gw-sync" hidden>
-        <button data-act="branches" title="切换分支与同步">${icon("GitBranch", 14)}<span class="gw-head"></span>${icon("ChevronDown", 12)}</button>
-        <button data-act="ahead" hidden></button><button data-act="behind" hidden></button>
-        <div class="gw-actions">
-          ${button("create", "GitBranchPlus", "新建并切换分支")}
-          <button data-act="fetch" title="抓取远程更新">${icon("CloudDownload")}<span>Fetch</span></button>
-          <button data-act="pull" title="仅快进拉取">${icon("ArrowDown")}<span>Pull</span></button>
-          <button data-act="push" title="预览并推送">${icon("ArrowUp")}<span>Push</span></button>
+      <div class="gw-bar-start">
+        <span class="gw-brand-label">${icon("GitBranch", 16)} Git</span>
+        <div class="gw-remote-info">
+          <strong>${icon("Cloud", 15)}远程工作区</strong>
         </div>
-        <span class="gw-busy" role="status" hidden></span>
+        <button class="gw-tab" data-act="history" aria-pressed="true">提交历史</button>
+        <button class="gw-tab" data-act="changes" aria-pressed="false">本地变更<small class="gw-number"></small></button>
+        <strong class="gw-repo"></strong>
+        <div class="gw-sync" hidden>
+          <button data-act="branches" title="切换分支与同步">${icon("GitBranch", 14)}<span class="gw-head"></span>${icon("ChevronDown", 12)}</button>
+          <button data-act="ahead" hidden></button><button data-act="behind" hidden></button>
+          <div class="gw-actions">
+            ${button("create", "GitBranchPlus", "新建并切换分支")}
+            <button data-act="fetch" title="抓取远程更新">${icon("CloudDownload")}<span>Fetch</span></button>
+            <button data-act="pull" title="仅快进拉取">${icon("ArrowDown")}<span>Pull</span></button>
+            <button data-act="push" title="预览并推送">${icon("ArrowUp")}<span>Push</span></button>
+          </div>
+          <span class="gw-busy" role="status" hidden></span>
+        </div>
       </div>
+      ${button("fold", "ChevronsDown", "收起工作台")}
       <div class="gr-bar">
         ${button("back", "ArrowLeft", "后退 (Alt+←)")}${button("forward", "ArrowRight", "前进 (Alt+→)")}
         ${button("tree", "PanelLeft", "显示或隐藏文件树")}
@@ -184,7 +189,7 @@ export function layout() {
       <span class="gw-push"></span>
       ${button("left", "PanelLeft", "分支树")}${button("right", "PanelRight", "文件与详情")}
       ${button("refresh", "RefreshCw", "刷新仓库")}${button("maximize", "Maximize2", "最大化")}
-      ${button("tree-options", "Settings2", "工作台设置")}${button("fold", "ChevronDown", "收起工作台")}
+      ${button("tree-options", "Settings2", "工作台设置")}
     </header>
     <div class="gw-branch-menu" popover="auto"></div>
     <dialog class="gw-command" aria-labelledby="gw-command-title">
