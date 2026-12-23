@@ -1,0 +1,25 @@
+name: Sync CodexHost registry
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  sync:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Request official catalog sync
+        shell: bash
+        run: |
+          curl --fail-with-body --silent --show-error --max-time 60 --retry 1 \
+            --request POST https://ext-stats.chost.dev/sync --output response.json || {
+              cat response.json
+              exit 1
+            }
+          cat response.json
+          jq -e '.ok == true' response.json
