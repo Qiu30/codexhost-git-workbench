@@ -184,7 +184,10 @@ export function mountDiff(container, api, prefs, save, jumpToCommit, getRepo, re
     if (!previous) prepare(state);
     try {
       const data = fragments?.[0] ??
-        (await api.backend.invoke("diff", { cwd, sha, scope, path, previous, refresh }));
+        (await api.backend.invoke("diff", {
+          cwd, sha, scope, path, refresh,
+          ...(previous !== undefined && { previous }),
+        }));
       if (id !== revision || api.signal.aborted) return;
       if (data.unchanged) return;
       if (previous) {
