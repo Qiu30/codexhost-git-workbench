@@ -3,6 +3,7 @@ import { escape, icon, stats, syncCount } from "./ui.mjs";
 const names = {
   switch: "切换分支",
   create: "新建分支",
+  "delete-branch": "删除本地分支",
   fetch: "抓取远程更新",
   pull: "拉取更新",
   push: "推送提交",
@@ -156,7 +157,43 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
       for (const op of ["fetch", "pull", "push"])
         add(op, op === "push" && !repo.upstream ? "发布分支…" : names[op], action(op).disabled);
     }
+    if (ref?.kind === "heads") {
+      const isCurrent = ref === active();
+      const cap = isCurrent
+        ? { enabled: false, reason: "当前分支" }
+        : ref.worktree
+          ? { enabled: false, reason: "其他工作树使用中" }
+          : { enabled: true };
+      items.push(null, ["Trash2", "删除本地分支…", () => openDeleteBranch(ref, repo), cap, true]);
+    }
     openMenu(x, y, items, ref?.name || repo.branch || "HEAD");
+  }
+
+  function openDeleteBranch(ref, targetRepo = repo) {
+    if (pending || !ref || ref.kind !== "heads") return;
+    const valid = show("删除本地分支", "确认删除", targetRepo, true);
+    line.textContent = ref.name + " · " + ref.sha.slice(0, 9);
+    const p = document.createElement("p");
+    p.textContent = "将删除本地分支「" + ref.name + "」，不会删除远程分支。默认仅允许删除已合并的分支。";
+    const label = document.createElement("label");
+    label.className = "gw-command-check";
+    const forceBox = document.createElement("input");
+    forceBox.type = "checkbox";
+    const span = document.createElement("span");
+    span.textContent = "强制删除（即使包含未合并提交，-D）";
+    label.append(forceBox, span);
+    body.append(p, label);
+    if (session().running)
+      message("当前会话的 Agent 正在运行，建议等任务结束后再删除分支。");
+
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      if (!valid() || confirm.disabled || pending) return;
+      run(
+        { op: "delete-branch", ref: ref.name, sha: ref.sha, force: forceBox.checked },
+        targetRepo,
+      );
+    };
   }
 
   function message(text) {

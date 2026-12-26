@@ -31,8 +31,10 @@ function explain(error) {
     return "远端访问失败，请检查仓库权限、本机 Git 凭据或 SSH 配置。";
   if (/could not resolve|unable to access|connection|could not read from remote/i.test(message))
     return "无法连接远端，请检查网络和远程仓库配置。";
-  if (/already checked out|already used by worktree/i.test(message))
-    return "该分支已在其他工作树中使用。";
+  if (/already checked out|already used by worktree|cannot delete branch.*checked out|used by worktree/i.test(message))
+    return "该分支当前正被检出或在其他工作树中使用。";
+  if (/not fully merged/i.test(message))
+    return "该分支包含尚未合并的提交，已取消安全删除。如确认不再需要，请勾选「强制删除」后重试。";
   if (/already exists|cannot lock ref/i.test(message))
     return "分支已存在或引用被占用，请刷新后重试。";
   if (/invalid branch name|not a valid branch name/i.test(message))
@@ -627,6 +629,14 @@ export function syncOperations(
     if (op === "fetch") {
       await run("fetch", "--all", "--no-recurse-submodules");
       return "已更新远程分支";
+    }
+    if (op === "delete-branch") {
+      const target = repo.refs.find((r) => r.kind === "heads" && r.name === params.ref);
+      if (!target || target.sha !== params.sha) throw new Error("目标分支已变化，请刷新后重试。");
+      if (target.name === repo.branch) throw new Error("不能删除当前检出的分支。");
+      if (target.worktree) throw new Error("该分支已在其他工作树中使用：" + target.worktree);
+      await run("branch", params.force ? "-D" : "-d", "--", target.name);
+      return "已删除本地分支 " + target.name + "（" + target.sha.slice(0, 9) + "）";
     }
     if (!repo.head) throw new Error("当前仓库还没有提交。");
     if (op === "switch" || op === "create") {
