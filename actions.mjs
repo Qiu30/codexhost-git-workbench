@@ -10,6 +10,7 @@ const names = {
   undo: "撤销提交",
   revert: "反向提交",
   drop: "删除提交",
+  commit: "提交更改",
 };
 const glyphs = {
   switch: "GitBranch",
@@ -96,7 +97,7 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
     items[(next + items.length) % items.length].focus();
   };
 
-  function openMenu(x, y, items, title) {
+  function openMenu(x, y, items, title, above = false) {
     menu.replaceChildren();
     if (title) {
       const head = document.createElement("div");
@@ -126,8 +127,9 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
       menu.append(b);
     }
     menu.showPopover();
+    const targetTop = above ? y - menu.offsetHeight : y;
     menu.style.left = Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 6)) + "px";
-    menu.style.top = Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 6)) + "px";
+    menu.style.top = Math.max(4, Math.min(targetTop, innerHeight - menu.offsetHeight - 6)) + "px";
     menu.querySelector("button:enabled")?.focus();
   }
 
@@ -203,17 +205,131 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
       pending = null;
       render();
     }
-    if (api.signal.aborted) return;
-    if (repo?.root !== current.root) return onDialogClose();
+    if (api.signal.aborted) return false;
+    if (repo?.root !== current.root) {
+      onDialogClose();
+      return false;
+    }
     if (params.silent) {
       if (error) console.warn("[git-workbench] 自动 Fetch 失败", error);
-      return onComplete(id && params.op);
+      await onComplete(id && params.op);
+      return !error;
     }
     if (error) {
       show(names[params.op] + "失败", "", current);
       message(error);
     } else notify(result);
     await onComplete(id && params.op);
+    return !error;
+  }
+
+  function confirmAction({ title, route = "", text, button, danger = false }) {
+    return new Promise((resolve) => {
+      if (!repo || pending) return resolve(false);
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+      const valid = show(title, button, repo, danger);
+      if (route) line.textContent = route;
+      const p = document.createElement("p");
+      p.textContent = text;
+      body.append(p);
+      const onClose = () => done(false);
+      dialog.addEventListener("close", onClose, { once: true });
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        if (!valid() || confirm.disabled || pending) return;
+        dialog.removeEventListener("close", onClose);
+        dialog.close();
+        done(true);
+      };
+    });
+  }
+
+  function openAiConfig(prefs, save, onSaved) {
+    if (pending) return;
+    const valid = show("AI 提交消息设置", "保存", { name: "全局配置" });
+    const cur = prefs.ai ?? {};
+    const box = document.createElement("div");
+    box.className = "gw-ai-form";
+    box.innerHTML = `
+      <p class="gw-ai-tip">配置 OpenAI 兼容接口后，点击 ✨ 可直接生成并回填提交消息；未配置时自动降级，将提示词填入当前对话框。</p>
+      <label><span>API Base URL</span>
+        <input type="url" name="baseUrl" autocomplete="off" placeholder="https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1">
+      </label>
+      <label><span>模型名称（Model）</span>
+        <input type="text" name="model" autocomplete="off" placeholder="deepseek-chat / gpt-4o-mini / qwen2.5-coder:3b">
+      </label>
+      <label><span>API Key</span>
+        <input type="password" name="apiKey" autocomplete="off" placeholder="云端接口必填；本机 Ollama 可留空">
+      </label>
+      <label><span>额外风格提示（可选）</span>
+        <textarea name="prompt" rows="2" placeholder="留空默认使用中文 Conventional Commits；可填自定义前缀或语言要求"></textarea>
+      </label>
+      <div class="gw-ai-tools">
+        <button type="button" class="gw-ai-clear">清空配置（使用对话框降级）</button>
+      </div>`;
+    const baseInput = box.querySelector('[name="baseUrl"]');
+    const modelInput = box.querySelector('[name="model"]');
+    const keyInput = box.querySelector('[name="apiKey"]');
+    const promptInput = box.querySelector('[name="prompt"]');
+    baseInput.value = cur.baseUrl ?? "";
+    modelInput.value = cur.model ?? "";
+    keyInput.value = cur.apiKey ?? "";
+    promptInput.value = cur.prompt ?? "";
+    body.append(box);
+    baseInput.focus();
+
+    const clearBtn = box.querySelector(".gw-ai-clear");
+    clearBtn.hidden = !prefs.ai;
+    clearBtn.onclick = () => {
+      if (!valid()) return;
+      delete prefs.ai;
+      save();
+      dialog.close();
+      onSaved?.();
+      notify("已清空 AI 接口配置，将自动降级为对话框提示");
+    };
+
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      if (!valid()) return;
+      const baseUrl = baseInput.value.trim();
+      const model = modelInput.value.trim();
+      const apiKey = keyInput.value.trim();
+      const prompt = promptInput.value.trim();
+      if (!baseUrl && !model && !apiKey && !prompt) {
+        delete prefs.ai;
+        save();
+        dialog.close();
+        onSaved?.();
+        notify("已清空 AI 接口配置，将自动降级为对话框提示");
+        return;
+      }
+      let parsed;
+      try {
+        parsed = new URL(baseUrl);
+      } catch {
+        return message("请填写有效的 API Base URL（需包含 http:// 或 https://）。");
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+        return message("API Base URL 仅支持 http 或 https 协议。");
+      if (!model) return message("请填写模型名称（Model）。");
+      const local =
+        parsed.hostname === "localhost" ||
+        parsed.hostname === "127.0.0.1" ||
+        parsed.hostname === "::1" ||
+        parsed.hostname === "[::1]";
+      if (!apiKey && !local) return message("非本机模型地址需要填写 API Key。");
+      prefs.ai = { baseUrl, model, ...(apiKey ? { apiKey } : {}), ...(prompt ? { prompt } : {}) };
+      save();
+      dialog.close();
+      onSaved?.();
+      notify("已保存 AI 提交消息配置 · " + model);
+    };
   }
 
   function runCommitAction(op, commit, capability, targetRepo) {
@@ -496,6 +612,22 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
   };
   return {
     openCommitMenu,
+    openAiConfig,
+    openMenu(x, y, items, title, above) {
+      if (!repo || pending) return;
+      closeMenu();
+      openMenu(x, y, items, title, above);
+    },
+    confirmAction,
+    async commit(params, { pushAfter = false } = {}) {
+      const target = repo;
+      if (!target || pending) return false;
+      const ok = await run({ op: "commit", ...params }, target);
+      if (ok && pushAfter && repo?.root === target.root && repo.branch && repo.remotes.length) {
+        open("push", null, repo);
+      }
+      return ok;
+    },
     runSilentFetch() {
       if (repo && !pending && !dialog.open && !menuRequest && !menu.matches(":popover-open"))
         return run({ op: "fetch", silent: true });

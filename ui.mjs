@@ -45,6 +45,12 @@ import {
   Undo2,
   RotateCcw,
   Trash2,
+  Plus,
+  Minus,
+  History,
+  Folder,
+  FileText,
+  Sparkles,
 } from "lucide";
 
 const icons = {
@@ -93,6 +99,12 @@ const icons = {
   Undo2,
   RotateCcw,
   Trash2,
+  Plus,
+  Minus,
+  History,
+  Folder,
+  FileText,
+  Sparkles,
 };
 
 export function icon(name, size = 15) {
@@ -236,6 +248,8 @@ export function layout() {
       <label><input type="checkbox" name="turnDiff" checked>在工作台查看 AI 改动</label>
       <label><input type="checkbox" name="autoOpen" checked>自动展开底部面板</label>
       <label><input type="checkbox" name="maximizeTurn">自动最大化 AI 改动</label>
+      <hr>
+      <button type="button" class="gw-opt-btn" data-act="ai-config">${icon("Sparkles", 14)}AI 提交消息设置…</button>
     </div>
     <div class="gw-status" role="status" hidden></div>
     <div class="gw-body">
@@ -278,15 +292,39 @@ export function layout() {
     </div>
     <div class="gw-local" hidden>
       <section class="gw-local-list">
-        <div class="gw-tools">
-          <label>${icon("Search")}<input type="search" placeholder="搜索变更文件" aria-label="搜索变更文件"></label>
-          ${button("local-expand", "ChevronsDownUp", "折叠分组")}${button("local-refresh", "RefreshCw", "刷新变更")}
+        <div class="gw-local-files">
+          <div class="gw-tools">
+            <label>${icon("Search")}<input type="search" placeholder="搜索变更文件" aria-label="搜索变更文件"></label>
+            ${button("local-view", "List", "平铺文件")}${button("local-expand", "ChevronsDownUp", "折叠分组")}${button("local-refresh", "RefreshCw", "刷新变更")}
+          </div>
+          <div class="gw-tree gw-local-tree" role="tree" aria-label="本地变更"></div>
+          <div class="gw-local-foot" hidden>
+            <span class="gw-foot-hint"></span>
+            <span class="gw-push"></span><button data-act="older" hidden>${icon("ChevronLeft")}</button>
+            <span class="gw-page"></span><button data-act="newer" hidden>${icon("ChevronRight")}</button>
+          </div>
         </div>
-        <div class="gw-tree gw-local-tree"></div>
-        <div class="gw-local-foot">
-          <button data-act="browse"></button>
-          <span class="gw-push"></span><button data-act="older" hidden>${icon("ChevronLeft")}</button>
-          <span class="gw-page"></span><button data-act="newer" hidden>${icon("ChevronRight")}</button>
+        <div class="gw-gutter gw-horizontal gw-commit-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="调整提交区高度" title="拖动调整提交区高度"></div>
+        <div class="gw-commit">
+          <div class="gw-commit-bar">
+            <label class="gw-amend" title="修改上一次本地未推送提交 (Amend)">
+              <input type="checkbox" data-act="amend"><span>修改</span>
+            </label>
+            ${button("commit-history", "History", "最近提交消息")}
+            ${button("commit-ai", "Sparkles", "AI 生成提交消息（右键配置接口）")}
+            <span class="gw-push"></span>
+            <span class="gw-subject-len" hidden></span>
+            <span class="gw-commit-stat"></span>
+          </div>
+          <textarea class="gw-commit-msg" rows="3" placeholder="提交消息 (Ctrl+Enter 提交)" aria-label="提交消息"></textarea>
+          <div class="gw-blank-hint" hidden>
+            <span>建议在标题和正文之间空一行</span>
+            <button type="button" data-act="insert-blank">插入空行</button>
+          </div>
+          <div class="gw-commit-actions">
+            <button type="button" class="gw-btn-primary" data-act="commit">提交</button>
+            <button type="button" data-act="commit-push">提交并推送…</button>
+          </div>
         </div>
       </section>
       <div class="gw-gutter gw-local-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整文件列表宽度" title="拖动调整文件列表宽度"></div>

@@ -5,11 +5,25 @@ export function setupLayout(root, find, action, prefs, save, onToggle) {
   const body = find(".gw-body");
   const side = find(".gw-side");
   const local = find(".gw-local");
+  const localList = find(".gw-local-list");
   const divider = find(".gw-local-grip");
+  const commitDivider = find(".gw-commit-grip");
+  const commitPane = find(".gw-commit");
   const grip = find(".gw-grip");
   let overlay,
     maximized = false;
   const clamp = (n, min, max) => Math.max(min, Math.min(n, max));
+  function resizeCommit() {
+    const total = localList.clientHeight;
+    if (!total) return;
+    const minCommit = 122;
+    const maxCommit = Math.max(minCommit, total - 101);
+    const height = Math.round(clamp(prefs.commitHeight ?? 158, minCommit, maxCommit));
+    localList.style.gridTemplateRows = "1fr 5px " + height + "px";
+    commitDivider.setAttribute("aria-valuemin", String(minCommit));
+    commitDivider.setAttribute("aria-valuemax", String(maxCommit));
+    commitDivider.setAttribute("aria-valuenow", String(height));
+  }
   function resizeLocal(width) {
     const max = width - 307;
     const left = Math.round(clamp(prefs.localWidth ?? Math.min(440, width * 0.34), 245, max));
@@ -29,6 +43,7 @@ export function setupLayout(root, find, action, prefs, save, onToggle) {
     root.classList.toggle("gw-mobile", width < 600);
     root.classList.toggle("gw-compact", width < 600 && (width < 356 || root.clientHeight <= 280));
     resizeLocal(width);
+    resizeCommit();
     const narrow = width < 760;
     const left = width >= 970 ? !prefs.hideLeft : overlay === "left";
     const right = !narrow ? !prefs.hideRight : overlay === "right";
@@ -90,6 +105,24 @@ export function setupLayout(root, find, action, prefs, save, onToggle) {
     const offset = event.key === "ArrowLeft" ? -20 : 20;
     prefs.localWidth = clamp(find(".gw-local-list").offsetWidth + offset, 245, root.clientWidth - 307);
     resizeLocal(root.clientWidth);
+    save();
+  };
+  const commitVertical = Split({
+    rowGutters: [{ track: 1, element: commitDivider }],
+    rowMinSizes: { 0: 96, 2: 122 },
+    onDragEnd() {
+      prefs.commitHeight = commitPane.offsetHeight;
+      resizeCommit();
+      save();
+    },
+  });
+  commitDivider.onkeydown = (event) => {
+    if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
+    event.preventDefault();
+    const offset = event.key === "ArrowUp" ? 20 : -20;
+    const maxCommit = Math.max(122, localList.clientHeight - 101);
+    prefs.commitHeight = clamp(commitPane.offsetHeight + offset, 122, maxCommit);
+    resizeCommit();
     save();
   };
   const vertical = Split({
@@ -154,6 +187,7 @@ export function setupLayout(root, find, action, prefs, save, onToggle) {
   });
   observer.observe(root);
   observer.observe(body);
+  observer.observe(localList);
   render();
   return {
     get maximized() {
@@ -174,6 +208,7 @@ export function setupLayout(root, find, action, prefs, save, onToggle) {
       observer.disconnect();
       columns.destroy();
       localColumns.destroy();
+      commitVertical.destroy();
       vertical.destroy();
     },
   };

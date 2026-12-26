@@ -37,8 +37,35 @@ function explain(error) {
     return "分支已存在或引用被占用，请刷新后重试。";
   if (/invalid branch name|not a valid branch name/i.test(message))
     return "分支名无效，请检查名称。";
+  if (/please tell me who you are|unable to auto-detect email|empty ident name/i.test(message))
+    return "尚未配置 Git 用户名或邮箱，请先配置 user.name 和 user.email。";
+  if (/nothing to commit|nothing added to commit/i.test(message))
+    return "没有可提交的变更。";
+  if (/pre-commit|commit-msg|prepare-commit-msg|post-commit/i.test(message))
+    return "提交被 Git 钩子拦截，请在终端检查钩子输出。";
   if (/rejected|hook declined/i.test(message)) return "推送被拒绝，请检查分支保护规则和提交权限。";
   return "Git 操作失败（" + error.code + "），请在终端检查仓库状态。";
+}
+
+function validatePaths(paths) {
+  if (!Array.isArray(paths) || !paths.length || paths.length > 5000)
+    throw new Error("文件路径列表无效。");
+  const clean = [];
+  for (const raw of paths) {
+    if (
+      typeof raw !== "string" ||
+      !raw ||
+      raw.includes("\0") ||
+      raw.startsWith("/") ||
+      raw.startsWith("\\") ||
+      /^[a-zA-Z]:/.test(raw) ||
+      raw.split(/[\\/]/).includes("..")
+    ) {
+      throw new Error("文件路径无效。");
+    }
+    clean.push(raw);
+  }
+  return clean;
 }
 
 function checkRepo(repo, params) {
@@ -260,6 +287,147 @@ export function syncOperations(
     return { commit, actions };
   }
 
+  async function amendInfo(cwd, params) {
+    const dirs = await repositoryDirs(cwd);
+    if (dirs.root !== params.cwd) throw new Error("仓库已改变，请刷新后重试。");
+    const [statusRaw, inProgress] = await Promise.all([
+      git(dirs.root, ["status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=no"]),
+      inProgressState(dirs.gitDir),
+    ]);
+    const status = parsePorcelainV2(statusRaw);
+    if (inProgress)
+      return { enabled: false, reason: "当前仓库有进行中的 " + progressNames[inProgress] + " 操作。" };
+    if (status.conflicts) return { enabled: false, reason: "当前存在未解决的合并冲突。" };
+    if (!status.head) return { enabled: false, reason: "当前仓库还没有提交，无法 Amend。" };
+    if (!status.branch) return { enabled: false, reason: "当前处于游离 HEAD，请先切换到本地分支。" };
+    if (status.upstreamName && !status.ab)
+      return { enabled: false, reason: "找不到上游跟踪分支，请先 Fetch 核实远端状态。" };
+    const [pushedRaw, message] = await Promise.all([
+      git(
+        dirs.root,
+        ["for-each-ref", "--contains=" + status.head, "--count=1", "--format=%(refname:short)", "refs/remotes"],
+        true,
+      ),
+      git(dirs.root, ["show", "--no-patch", "--format=%B", status.head, "--"]),
+    ]);
+    const pushedRemote = pushedRaw.trim();
+    if (pushedRemote) {
+      return {
+        enabled: false,
+        reason: "最新提交已推送至远端（" + pushedRemote + "），禁止 Amend 改写已推送历史。",
+      };
+    }
+    return { enabled: true, head: status.head, message: message.replace(/\r\n/g, "\n").trimEnd() };
+  }
+
+  async function recentMessages(cwd) {
+    const dirs = await repositoryDirs(cwd);
+    const raw = await git(
+      dirs.root,
+      ["log", "--no-decorate", "--max-count=12", "-z", "--format=%B", "HEAD", "--"],
+      true,
+    ).catch((error) => (error.code === 128 ? "" : Promise.reject(error)));
+    const messages = [];
+    const seen = new Set();
+    for (const part of raw.split("\0")) {
+      const msg = part.replace(/\r\n/g, "\n").trim();
+      if (!msg || seen.has(msg)) continue;
+      seen.add(msg);
+      messages.push(msg);
+      if (messages.length >= 8) break;
+    }
+    return messages;
+  }
+
+  async function withLock(cwd, fn) {
+    const dirs = await repositoryDirs(cwd);
+    if (busy.has(dirs.commonDir)) throw new Error("当前仓库有 Git 操作正在进行。");
+    busy.add(dirs.commonDir);
+    try {
+      return await fn(dirs);
+    } catch (error) {
+      throw new Error(explain(error));
+    } finally {
+      invalidateRepoCache(cwd);
+      busy.delete(dirs.commonDir);
+    }
+  }
+
+  async function stage(cwd, { paths, all = false } = {}) {
+    return withLock(cwd, async ({ root }) => {
+      if (all) {
+        await git(root, ["add", "-A"]);
+      } else {
+        const list = validatePaths(paths);
+        await git(
+          root,
+          ["add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul"],
+          false,
+          "utf8",
+          30000,
+          list.join("\0") + "\0",
+        );
+      }
+      return true;
+    });
+  }
+
+  async function unstage(cwd, { paths, all = false } = {}) {
+    return withLock(cwd, async ({ root }) => {
+      const head = (await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"], true)).trim();
+      if (all) {
+        if (head) await git(root, ["reset", "-q", "HEAD", "--"]);
+        else await git(root, ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", "."]);
+      } else {
+        const list = validatePaths(paths);
+        const input = list.join("\0") + "\0";
+        if (head) {
+          await git(
+            root,
+            ["restore", "--staged", "--source=HEAD", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            false,
+            "utf8",
+            30000,
+            input,
+          );
+        } else {
+          await git(
+            root,
+            ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            false,
+            "utf8",
+            30000,
+            input,
+          );
+        }
+      }
+      return true;
+    });
+  }
+
+  async function discard(cwd, { paths } = {}) {
+    return withLock(cwd, async ({ root, gitDir }) => {
+      const [statusRaw, inProgress] = await Promise.all([
+        git(root, ["status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=no"]),
+        inProgressState(gitDir),
+      ]);
+      const status = parsePorcelainV2(statusRaw);
+      if (inProgress)
+        throw new Error("当前仓库有进行中的 " + progressNames[inProgress] + " 操作，请先完成或中止。");
+      if (status.conflicts) throw new Error("当前存在未解决的合并冲突，请先处理冲突。");
+      const list = validatePaths(paths);
+      await git(
+        root,
+        ["restore", "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"],
+        false,
+        "utf8",
+        30000,
+        list.join("\0") + "\0",
+      );
+      return true;
+    });
+  }
+
   async function preview(cwd, params) {
     const repo = await repository(cwd);
     checkRepo(repo, params);
@@ -293,6 +461,48 @@ export function syncOperations(
   async function execute(cwd, params) {
     const { op, name, remote, target, sha } = params;
     const run = (...args) => git(cwd, args, false, "utf8", 120000);
+    if (op === "commit") {
+      const text = typeof params.message === "string" ? params.message.replace(/\r\n/g, "\n") : "";
+      if (!text.trim()) throw new Error("请输入提交说明。");
+      const dirs = await repositoryDirs(cwd);
+      if (dirs.root !== params.cwd) throw new Error("仓库或当前分支已改变，请刷新后重试。");
+      const [statusRaw, inProgress] = await Promise.all([
+        git(dirs.root, ["status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=no"]),
+        inProgressState(dirs.gitDir),
+      ]);
+      const status = parsePorcelainV2(statusRaw);
+      if (status.head !== (params.head ?? "") || status.branch !== (params.branch ?? ""))
+        throw new Error("仓库或当前分支已改变，请刷新后重试。");
+      if (status.conflicts) throw new Error("当前存在未解决的合并冲突，请先处理冲突。");
+      const amend = !!params.amend;
+      if (amend) {
+        if (inProgress)
+          throw new Error("当前仓库有进行中的 " + progressNames[inProgress] + " 操作，无法 Amend。");
+        if (!status.head) throw new Error("当前仓库还没有提交，无法 Amend。");
+        if (!status.branch) throw new Error("当前处于游离 HEAD，请先切换到本地分支。");
+        if (status.upstreamName && !status.ab)
+          throw new Error("找不到上游跟踪分支，请先 Fetch 核实远端状态。");
+        const pushedRemote = (
+          await git(
+            dirs.root,
+            ["for-each-ref", "--contains=" + status.head, "--count=1", "--format=%(refname:short)", "refs/remotes"],
+            true,
+          )
+        ).trim();
+        if (pushedRemote)
+          throw new Error("最新提交已推送至远端（" + pushedRemote + "），禁止 Amend 改写已推送历史。");
+      }
+      if (params.stageAll) {
+        await git(dirs.root, ["add", "-A"], false, "utf8", 60000);
+      } else if (!amend && !status.staged) {
+        throw new Error("当前没有已暂存的变更，请先暂存文件后再提交。");
+      }
+      const args = ["commit", "-F", "-"];
+      if (amend) args.splice(1, 0, "--amend");
+      await git(dirs.root, args, false, "utf8", 120000, text.endsWith("\n") ? text : text + "\n");
+      const nextHead = (await git(dirs.root, ["rev-parse", "--short=9", "HEAD"])).trim();
+      return (amend ? "已修改最新提交 · " : "已提交 · ") + nextHead;
+    }
     if (op === "cherry-pick" || op === "undo" || op === "revert" || op === "drop") {
       const { repo, gitDir, actions } = await inspectCommitTarget(cwd, params, sha);
       if (op === "cherry-pick") {
@@ -485,6 +695,11 @@ export function syncOperations(
   return {
     preview,
     commitActions,
+    amendInfo,
+    recentMessages,
+    stage,
+    unstage,
+    discard,
     async operate(cwd, params) {
       const { commonDir: common } = await repositoryDirs(cwd);
       if (busy.has(common)) {

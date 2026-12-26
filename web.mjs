@@ -486,7 +486,7 @@ export function activate(api) {
     });
     review = setupReview(api, root, prefs, save, () => repo, panes, jumpToCommit);
     const preview = mountDiff(find(".gw-preview"), api, prefs, save, jumpToCommit, () => repo);
-    changes = localChanges(find, action, invoke, review, notify, preview, prefs);
+    changes = localChanges(find, action, invoke, review, notify, preview, prefs, save, () => sync, () => session);
     files = filePanel(find, action, prefs, save, review.open);
     sync = setupSync(
       api,
@@ -538,6 +538,10 @@ export function activate(api) {
         review.redraw();
       };
     }
+    action("ai-config").onclick = () => {
+      if (menu.matches(":popover-open")) menu.hidePopover();
+      sync.openAiConfig(prefs, save, () => changes.redraw());
+    };
     log = commitLog(find, selectCommit, loadMore);
     setupMobile(api, root, find, action, log, changes);
     find(".gw-scroll").oncontextmenu = (event) => {

@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { crc32 } from "node:zlib";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -6,6 +6,7 @@ import { access, lstat, readdir, readFile, realpath, stat } from "node:fs/promis
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { syncOperations } from "./sync.mjs";
+import { aiCommitOperations } from "./ai-commit.mjs";
 
 const run = promisify(execFile);
 const pageSize = 100;
@@ -341,7 +342,7 @@ async function refresh(cwd, { refsSig, countChanges = true } = {}) {
         "--branch",
         "-z",
         "--no-renames",
-        "--untracked-files=all",
+        "--untracked-files=normal",
       ])
     : null;
   const stampPromise = gitMetaStamp(dirs.gitDir, dirs.commonDir);
@@ -524,7 +525,7 @@ async function changedFiles(cwd, args) {
 }
 
 async function changeCount(cwd) {
-  const status = await git(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+  const status = await git(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"]);
   let count = 0;
   for (let i = 0; i < status.length; i++) {
     const renamed = /[RC]/.test(status.slice(i, i + 2));
@@ -559,27 +560,109 @@ async function changes(cwd) {
   return files;
 }
 
-async function untracked(cwd, { limit = 0, skip = 0, query = "" }) {
+function peekUntracked(cwd, limit) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      "git",
+      [
+        "--no-pager",
+        "--no-optional-locks",
+        "--literal-pathspecs",
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+      ],
+      {
+        cwd,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" },
+      },
+    );
+    const paths = [];
+    let carry = Buffer.alloc(0);
+    let stderr = "";
+    let settled = false;
+    let aborted = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
+    const timer = setTimeout(() => {
+      aborted = true;
+      child.stdout.destroy();
+      child.kill();
+      finish(reject, new Error("读取未跟踪文件超时"));
+    }, 15000);
+    timer.unref?.();
+
+    child.stdout.on("error", () => {});
+    child.stdout.on("data", (chunk) => {
+      if (settled) return;
+      const buf = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      let start = 0;
+      let nul;
+      while ((nul = buf.indexOf(0, start)) !== -1) {
+        paths.push(buf.subarray(start, nul).toString("utf8"));
+        start = nul + 1;
+        if (paths.length > limit) {
+          aborted = true;
+          child.stdout.destroy();
+          child.kill();
+          finish(resolve, { total: null, count: null, capped: true, limit, paths: [] });
+          return;
+        }
+      }
+      carry = start < buf.length ? buf.subarray(start) : Buffer.alloc(0);
+    });
+    child.stderr.on("data", (chunk) => {
+      if (stderr.length < 4096) stderr += chunk.toString("utf8");
+    });
+    child.on("error", (err) => finish(reject, err));
+    child.on("close", (code) => {
+      if (aborted) return;
+      if (code === 0) {
+        finish(resolve, { total: paths.length, count: paths.length, capped: false, paths });
+      } else {
+        finish(reject, new Error(stderr.trim() || "读取未跟踪文件失败"));
+      }
+    });
+  });
+}
+
+async function untracked(cwd, { limit = 0, skip = 0, query = "", peek = 0 }) {
   if (
     !Number.isInteger(limit) ||
     limit < 0 ||
     limit > 500 ||
+    !Number.isInteger(peek) ||
+    peek < 0 ||
+    peek > 500 ||
     !Number.isSafeInteger(skip) ||
     skip < 0 ||
     typeof query !== "string"
   )
     throw new Error("未跟踪文件查询参数无效");
+  if (peek > 0 && !query && !skip) return peekUntracked(cwd, peek);
   const output = await git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]);
   if (!limit && !query) {
     let total = 0;
     for (let i = output.indexOf("\0"); i !== -1; i = output.indexOf("\0", i + 1)) total++;
-    return { total, count: total, paths: [] };
+    return { total, count: total, capped: false, paths: [] };
   }
   const names = output.split("\0");
   names.pop();
   const needle = query.toLowerCase();
   const matches = needle ? names.filter((name) => name.toLowerCase().includes(needle)) : names;
-  return { total: names.length, count: matches.length, paths: matches.slice(skip, skip + limit) };
+  return {
+    total: names.length,
+    count: matches.length,
+    capped: false,
+    paths: matches.slice(skip, skip + limit),
+  };
 }
 
 const maxBytes = 384 * 1024;
@@ -799,6 +882,7 @@ export function activate(ctx) {
       parsePorcelainV2,
       invalidateRepoCache,
     }),
+    ...aiCommitOperations(git, repositoryDirs),
     repository,
     refresh,
     history,
