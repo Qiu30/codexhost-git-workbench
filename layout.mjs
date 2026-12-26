@@ -1,7 +1,7 @@
 import Split from "split-grid";
 import { icon } from "./ui.mjs";
 
-export function setupLayout(root, find, action, prefs, save, refresh) {
+export function setupLayout(root, find, action, prefs, save, onToggle) {
   const body = find(".gw-body");
   const side = find(".gw-side");
   const local = find(".gw-local");
@@ -120,7 +120,7 @@ export function setupLayout(root, find, action, prefs, save, refresh) {
     overlay = null;
     render();
     save();
-    if (!prefs.closed) refresh();
+    onToggle(prefs.closed);
   }
   const toggle = () => setClosed(!prefs.closed);
   action("fold").onclick = toggle;

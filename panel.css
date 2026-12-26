@@ -149,7 +149,7 @@
 .git-wb .gw-grip:hover {
   border-top: 2px solid var(--gw-brand);
 }
-.git-wb :is(.gw-bar, .gw-tools, .gw-quick, .gw-labels, .gw-meta, .gw-badge, .gw-count) {
+.git-wb :is(.gw-bar, .gw-tools, .gw-quick, .gw-labels, .gw-badge, .gw-count) {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -401,7 +401,7 @@
 .git-wb .gw-sync:has(.gw-busy:not([hidden])) .gw-actions {
   display: none;
 }
-.git-wb :is(.gw-command, .gw-branch-menu) {
+.git-wb :is(.gw-command, .gw-menu) {
   font: inherit;
   position: fixed;
   color: var(--gw-fg);
@@ -410,28 +410,79 @@
   border-radius: 10px;
   box-shadow: 0 6px 26px #0002;
 }
-.git-wb .gw-branch-menu {
+.git-wb .gw-menu {
   inset: auto;
   margin: 0;
   padding: 5px;
-  width: 210px;
+  width: min(266px, 92vw);
+  max-height: 85dvh;
+  overflow-y: auto;
 }
-.git-wb .gw-branch-menu strong {
-  display: block;
-  padding: 5px 9px 8px;
+.git-wb .gw-menu-head {
+  padding: 5px 9px 7px;
   margin-bottom: 4px;
   border-bottom: 1px solid var(--gw-line);
+}
+.git-wb .gw-menu-head span {
+  display: block;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--gw-fg);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.git-wb .gw-branch-menu button {
+.git-wb .gw-menu hr {
+  border: 0;
+  border-top: 1px solid var(--gw-line);
+  margin: 4px 6px;
+}
+.git-wb .gw-menu button {
   width: 100%;
+  height: auto;
+  min-height: 30px;
+  padding: 5px 9px;
+  gap: 8px;
   justify-content: start;
-  height: 30px;
-  padding: 0 9px;
-  gap: 9px;
+  align-items: start;
+  text-align: left;
   color: var(--gw-fg);
+  white-space: normal;
+}
+.git-wb .gw-menu button svg {
+  margin-top: 2px;
+  color: var(--gw-muted);
+}
+.git-wb .gw-menu button span {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.git-wb .gw-menu button small {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--gw-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.git-wb .gw-menu button[data-danger="true"],
+.git-wb .gw-menu button[data-danger="true"] svg {
+  color: var(--gw-red);
+}
+.git-wb .gw-menu button[data-danger="true"]:not(:disabled):hover {
+  background: color-mix(in srgb, var(--gw-red) 10%, var(--gw-bg));
+  color: var(--gw-red);
+}
+.git-wb .gw-menu button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.git-wb .gw-menu button:disabled:hover {
+  background: transparent;
+  color: inherit;
 }
 .git-wb .gw-command {
   margin: auto;
@@ -677,6 +728,17 @@
   margin-top: 12px;
   color: var(--gw-muted);
 }
+.git-wb .gw-command[data-danger="true"] #gw-command-title strong {
+  color: var(--gw-red);
+}
+.git-wb .gw-command[data-danger="true"] footer [type="submit"] {
+  background: var(--gw-red);
+  color: #fff;
+}
+.git-wb .gw-command[data-danger="true"] footer [type="submit"]:hover:enabled {
+  background: color-mix(in srgb, var(--gw-red) 86%, #000);
+  color: #fff;
+}
 .git-wb .gw-command footer {
   display: flex;
   justify-content: end;
@@ -883,6 +945,10 @@
   background: var(--gw-sel);
   box-shadow: inset 2px 0 var(--gw-brand);
 }
+.git-wb .gw-row[data-context="true"] {
+  outline: 1px solid color-mix(in srgb, var(--gw-brand) 65%, transparent);
+  outline-offset: -1px;
+}
 .git-wb .gw-rail {
   width: var(--lanes);
   flex: none;
@@ -993,34 +1059,149 @@
 }
 .git-wb .gw-details {
   overflow: auto;
-  padding: 6px 11px;
+  padding: 8px 11px 10px;
   font-size: 12px;
   color: var(--gw-muted);
   overflow-wrap: anywhere;
+  container-type: inline-size;
 }
-.git-wb .gw-message {
-  font-size: 12.5px;
-  color: var(--gw-fg);
-  font-weight: 500;
-  white-space: pre-wrap;
-  margin-bottom: 3px;
-}
-.git-wb .gw-meta,
-.git-wb .gw-details .gw-labels {
-  flex-wrap: wrap;
-}
-.git-wb .gw-details button {
-  font: 11.5px monospace;
-  height: 21px;
-  color: var(--gw-brand);
-  padding: 0 2px;
-}
-.git-wb .gw-parents {
-  margin: 2px 0;
+.git-wb .gw-detail-note {
+  margin-bottom: 6px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--gw-muted);
+  background: color-mix(in srgb, var(--gw-fg) 4%, var(--gw-bg));
 }
 .git-wb .gw-base {
-  margin-bottom: 4px;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 100%;
+  margin-bottom: 6px;
+  padding: 2px 7px;
+  border-radius: 5px;
   font-size: 11px;
+  line-height: 1.4;
+  color: var(--gw-brand);
+  background: var(--gw-sel);
+}
+.git-wb .gw-base code {
+  font: 600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.git-wb :is(.gw-detail-msg, .gw-detail-meta) {
+  display: grid;
+  gap: 5px;
+}
+.git-wb .gw-detail-subject {
+  font-size: 13px;
+  line-height: 1.4;
+  font-weight: 600;
+  color: var(--gw-fg);
+}
+.git-wb .gw-detail-body {
+  padding: 5px 8px;
+  border-left: 2px solid color-mix(in srgb, var(--gw-brand) 38%, var(--gw-line));
+  border-radius: 0 5px 5px 0;
+  background: color-mix(in srgb, var(--gw-fg) 2.5%, var(--gw-bg));
+  color: color-mix(in srgb, var(--gw-fg) 84%, var(--gw-muted));
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.git-wb .gw-detail-meta {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--gw-line) 75%, transparent);
+}
+.git-wb .gw-detail-author {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+  min-width: 0;
+}
+.git-wb .gw-author-name {
+  color: var(--gw-fg);
+  font-weight: 550;
+  font-size: 12px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.git-wb .gw-detail-time {
+  font-size: 11.5px;
+  color: var(--gw-muted);
+  white-space: nowrap;
+}
+.git-wb .gw-detail-committer {
+  font-size: 11px;
+  color: var(--gw-muted);
+}
+.git-wb .gw-detail-refs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+}
+.git-wb :is(.gw-meta-group, .gw-parent-list) {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.git-wb .gw-meta-label {
+  font-size: 11px;
+  color: var(--gw-muted);
+  white-space: nowrap;
+}
+.git-wb .gw-root-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--gw-muted);
+  background: color-mix(in srgb, var(--gw-fg) 5%, var(--gw-bg));
+}
+.git-wb .gw-details :is(.gw-sha-chip, .gw-parent-chip) {
+  height: 21px;
+  padding: 0 6px;
+  gap: 4px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--gw-line) 85%, transparent);
+  background: color-mix(in srgb, var(--gw-fg) 3.5%, var(--gw-bg));
+  color: var(--gw-brand);
+  font: 11.5px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.git-wb .gw-details :is(.gw-sha-chip, .gw-parent-chip):hover:enabled {
+  background: var(--gw-sel);
+  border-color: color-mix(in srgb, var(--gw-brand) 42%, var(--gw-line));
+  color: var(--gw-brand);
+}
+.git-wb .gw-details .gw-sha-chip svg {
+  color: var(--gw-muted);
+}
+.git-wb .gw-details .gw-sha-chip:hover svg {
+  color: var(--gw-brand);
+}
+.git-wb .gw-detail-labels {
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 1px;
+}
+@container (max-width: 270px) {
+  .git-wb .gw-details {
+    padding: 7px 9px 8px;
+  }
+  .git-wb .gw-detail-subject {
+    font-size: 12.5px;
+  }
+  .git-wb .gw-detail-refs {
+    gap: 4px 7px;
+  }
 }
 .git-wb.gw-hide-right .gw-body .gw-side {
   display: none;

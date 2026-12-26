@@ -39,7 +39,12 @@ import {
   CloudDownload,
   CloudUpload,
   GitCommitHorizontal,
+  GitMerge,
   Cloud,
+  Cherry,
+  Undo2,
+  RotateCcw,
+  Trash2,
 } from "lucide";
 
 const icons = {
@@ -82,7 +87,12 @@ const icons = {
   CloudDownload,
   CloudUpload,
   GitCommitHorizontal,
+  GitMerge,
   Cloud,
+  Cherry,
+  Undo2,
+  RotateCcw,
+  Trash2,
 };
 
 export function icon(name, size = 15) {
@@ -206,7 +216,7 @@ export function layout() {
       ${button("refresh", "RefreshCw", "刷新仓库")}${button("maximize", "Maximize2", "最大化")}
       ${button("tree-options", "Settings2", "工作台设置")}
     </header>
-    <div class="gw-branch-menu" popover="auto"></div>
+    <div class="gw-menu" popover="auto" role="menu"></div>
     <dialog class="gw-command" aria-labelledby="gw-command-title">
       <form>
         <header class="gw-command-head">
@@ -222,6 +232,7 @@ export function layout() {
     <div class="gw-options" popover="auto">
       <label><input type="checkbox" name="compact" checked>紧凑目录</label>
       <label><input type="checkbox" name="showStats" checked>显示增删行数</label>
+      <label><input type="checkbox" name="autoFetch">每 20 分钟自动 Fetch</label>
       <label><input type="checkbox" name="turnDiff" checked>在工作台查看 AI 改动</label>
       <label><input type="checkbox" name="autoOpen" checked>自动展开底部面板</label>
       <label><input type="checkbox" name="maximizeTurn">自动最大化 AI 改动</label>

@@ -18,6 +18,7 @@ export function commitLog(find, onSelect, loadMore) {
   let list = [],
     layout,
     selected,
+    contextSha,
     head,
     refs,
     lastStep,
@@ -63,7 +64,7 @@ export function commitLog(find, onSelect, loadMore) {
         const tags = refs.get(c.sha) ?? [];
         const tip = tags.map((r) => r.name).join(", ");
         const isHead = c.sha === head;
-        return `<div class="gw-row" data-index="${index}" role="option" aria-selected="${selected === c.sha}"
+        return `<div class="gw-row" data-index="${index}" data-sha="${c.sha}" role="option" aria-selected="${selected === c.sha}"${contextSha === c.sha ? ' data-context="true"' : ""}
         ${mobile ? 'aria-expanded="' + (index === expanded) + '"' : ""} style="top:${start}px">
         <span class="gw-name" title="${escape(c.author)}">${escape(c.author)}</span>
         <span class="gw-rail">${filtered ? "" : drawGraph(graph, step, isHead, c.parents.length > 1)}</span>
@@ -121,6 +122,18 @@ export function commitLog(find, onSelect, loadMore) {
   virtual._willUpdate();
   return {
     dispose,
+    commitAt(index) {
+      return list[index]?.commit ?? null;
+    },
+    setContextSha(sha) {
+      contextSha = sha ?? null;
+      for (const el of rows.querySelectorAll('[data-context="true"]'))
+        delete el.dataset.context;
+      if (contextSha) {
+        const el = rows.querySelector('[data-sha="' + contextSha + '"]');
+        if (el) el.dataset.context = "true";
+      }
+    },
     setMobile(value) {
       if (mobile === value) return;
       const first = virtual.range?.startIndex ?? 0;
@@ -146,6 +159,53 @@ export function commitLog(find, onSelect, loadMore) {
       virtual.setOptions({ ...options, count: 0 });
       paint();
       message.textContent = "读取提交中…";
+    },
+    replace(repo, commits, simple) {
+      const refKey = (map, sha) =>
+        map?.get(sha)?.map((r) => r.kind + ":" + r.name).join("\0") ?? "";
+      if (
+        head === repo.head &&
+        filtered === simple &&
+        list.length === commits.length &&
+        commits.every(
+          (c, i) =>
+            list[i].commit.sha === c.sha &&
+            refKey(refs, c.sha) === refKey(repo.bySha, c.sha),
+        )
+      ) {
+        refs = repo.bySha;
+        return selected;
+      }
+      const keepSha = selected;
+      const { scrollTop, scrollLeft } = scroll;
+      const expandedSha = expanded >= 0 ? list[expanded]?.commit.sha : null;
+      head = repo.head;
+      refs = repo.bySha;
+      filtered = simple;
+      layout = graphRows();
+      list = commits.map((commit) => ({
+        commit,
+        graph: filtered ? null : layout(commit),
+      }));
+      if (!list.some((item) => item.commit.sha === keepSha)) selected = list[0]?.commit.sha ?? null;
+      if (mobile && expandedSha) {
+        const nextExpanded = list.findIndex((item) => item.commit.sha === expandedSha);
+        expanded = nextExpanded;
+        side.classList.toggle("gw-inline", nextExpanded >= 0);
+        side.style.top = nextExpanded >= 0 ? (nextExpanded + 1) * rowHeight() + "px" : "";
+      }
+      rows.replaceChildren();
+      virtual.setOptions({ ...options, count: list.length });
+      if (mobile && expanded >= 0) virtual.measure();
+      if (selected && selected === keepSha) {
+        scroll.scrollTop = Math.min(scrollTop, Math.max(0, virtual.getTotalSize() - scroll.clientHeight));
+        scroll.scrollLeft = scrollLeft;
+      } else {
+        scroll.scrollTop = 0;
+        scroll.scrollLeft = 0;
+      }
+      paint();
+      return selected;
     },
     append(commits, first) {
       for (const commit of commits) {

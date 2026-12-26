@@ -40,7 +40,7 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
     skip = 0,
     browsing = false,
     loading = false;
-  let expanded, focusTimer;
+  let expanded;
   let changed = 0;
   let mobile = false;
   const show = (path) => review.open(list, files.get(path));
@@ -137,7 +137,7 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
     select(selected);
   }
 
-  async function scanUntracked() {
+  async function scanUntracked(silent = false) {
     const id = ++scan;
     try {
       const result = await invoke("untracked", {
@@ -151,21 +151,20 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
       count = result.count;
       if (skip && skip >= count) {
         skip = 0;
-        return scanUntracked();
+        return scanUntracked(silent);
       }
       extra = result.paths.map((path) => ({ path, status: "?", scope: "untracked" }));
     } catch (e) {
       if (id !== scan) return;
       untrackedError = e.message;
       extra = [];
-      notify("未跟踪文件读取失败：" + e.message);
+      if (!silent) notify("未跟踪文件读取失败：" + e.message);
     }
     if (!loading) update();
   }
 
-  async function refresh() {
+  async function refresh(silent = false) {
     if (!repo) return;
-    clearTimeout(focusTimer);
     const id = ++revision;
     if (panel.hidden) {
       try {
@@ -174,12 +173,12 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
       } catch (e) {
         if (revision !== id) return;
         updateCount(0, true);
-        notify("读取变更数量失败：" + e.message);
+        if (!silent) notify("读取变更数量失败：" + e.message);
       }
       return;
     }
     loading = true;
-    const untracked = scanUntracked();
+    const untracked = scanUntracked(silent);
     try {
       const rows = await invoke("changes");
       if (revision !== id) return;
@@ -189,7 +188,7 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
       if (revision !== id) return;
       tracked = [];
       error = "变更读取失败：" + e.message;
-      notify(error);
+      if (!silent) notify(error);
     }
     await untracked;
     if (revision !== id) return;
@@ -225,7 +224,7 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
       scanUntracked();
     };
   }
-  action("local-refresh").onclick = refresh;
+  action("local-refresh").onclick = () => refresh(false);
   action("local-expand").onclick = () => {
     const collapse = tree.getExpandedPaths().length > 0;
     expanded = collapse ? [] : undefined;
@@ -235,17 +234,16 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
   };
   return {
     refresh,
+    setCount(n) {
+      updateCount(n, false);
+    },
+    updateRepo(next) {
+      repo = next;
+    },
     setMobile(value) {
       mobile = value;
       if (mobile) preview.clear();
       else if (selected) select(selected);
-    },
-    onFocus() {
-      if (!repo) return;
-      clearTimeout(focusTimer);
-      focusTimer = setTimeout(() => {
-        if (!prefs.closed) refresh();
-      }, 120);
     },
     redraw() {
       expanded = undefined;
@@ -259,7 +257,6 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
       revision++;
       scan++;
       clearTimeout(delay);
-      clearTimeout(focusTimer);
       tree?.cleanUp();
       tree = null;
       repo = next;

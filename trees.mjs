@@ -223,12 +223,86 @@ export function filePanel(find, action, prefs, save, open) {
     action("expand").title = open ? "折叠目录" : "展开目录";
     action("expand").setAttribute("aria-label", action("expand").title);
   };
+  function splitMessage(raw) {
+    const text = (raw ?? "").replace(/\r\n/g, "\n").trimEnd();
+    const cut = text.indexOf("\n");
+    if (cut < 0) return { subject: text, body: "" };
+    return { subject: text.slice(0, cut).trimEnd(), body: text.slice(cut + 1).replace(/^\n+/, "") };
+  }
+
+  function renderDetails(commit, refs) {
+    const { subject, body } = splitMessage(commit.message);
+    const parents = commit.parents
+      .map(
+        (sha, i) =>
+          '<button type="button" class="gw-parent-chip" data-parent="' +
+          sha +
+          '" title="跳转到' +
+          (commit.parents.length > 1 ? "第 " + (i + 1) + " " : "") +
+          "父提交 · " +
+          sha +
+          '"><code>' +
+          sha.slice(0, 9) +
+          "</code></button>",
+      )
+      .join("");
+    const authorTip = commit.email ? commit.author + " <" + commit.email + ">" : commit.author;
+    const committerDiff = commit.committer !== commit.author || commit.time !== commit.committed;
+    details.innerHTML = `
+      ${commit.total > paths.size ? '<div class="gw-detail-note">仅展示前 3000 个文件，统计包含全部文件。</div>' : ""}
+      ${
+        commit.parents.length > 1
+          ? '<div class="gw-base">' +
+            icon("GitMerge", 12) +
+            "<span>合并提交 · 相对第一父提交</span><code>" +
+            commit.parents[0].slice(0, 9) +
+            "</code></div>"
+          : ""
+      }
+      <div class="gw-detail-msg">
+        <div class="gw-detail-subject">${escape(subject)}</div>
+        ${body ? '<div class="gw-detail-body">' + escape(body) + "</div>" : ""}
+      </div>
+      <div class="gw-detail-meta">
+        <div class="gw-detail-author">
+          <strong class="gw-author-name" title="${escape(authorTip)}">${escape(commit.author)}</strong>
+          <time class="gw-detail-time" title="${date(commit.time, true)}">${date(commit.time, true)}</time>
+        </div>
+        ${
+          committerDiff
+            ? '<div class="gw-detail-committer">提交者 ' +
+              escape(commit.committer) +
+              " · " +
+              date(commit.committed, true) +
+              "</div>"
+            : ""
+        }
+        <div class="gw-detail-refs">
+          <span class="gw-meta-group">
+            <span class="gw-meta-label">提交</span>
+            <button type="button" class="gw-sha-chip" data-act="sha" title="复制完整 SHA · ${commit.sha}"><code>${commit.sha.slice(0, 9)}</code>${icon("Copy", 12)}</button>
+          </span>
+          <span class="gw-meta-group">
+            <span class="gw-meta-label">父提交</span>
+            ${parents ? '<span class="gw-parent-list">' + parents + "</span>" : '<span class="gw-root-tag">根提交</span>'}
+          </span>
+        </div>
+        <div class="gw-labels gw-detail-labels"${refs.length ? "" : " hidden"}>${refs.map(badge).join("")}</div>
+      </div>`;
+  }
+
   return {
     clear,
     redraw() {
       if (data && paths.size) renderFiles();
     },
     path: () => selected?.path,
+    updateRefs(refs) {
+      const box = details.querySelector(".gw-detail-labels");
+      if (!box) return;
+      box.hidden = !refs.length;
+      box.innerHTML = refs.map(badge).join("");
+    },
     render(commit, refs) {
       clear("");
       data = commit;
@@ -237,27 +311,7 @@ export function filePanel(find, action, prefs, save, open) {
       for (const file of data.files) paths.set(file.path, file);
       if (paths.size) renderFiles();
       else host.textContent = "此提交无文件变化";
-      const parents = data.parents
-        .map(
-          (sha) =>
-            '<button data-parent="' +
-            sha +
-            '" title="' +
-            sha +
-            '">' +
-            sha.slice(0, 9) +
-            "</button>",
-        )
-        .join(" ");
-      details.innerHTML = `
-        ${data.total > paths.size ? "<div>仅展示前 3000 个文件，统计包含全部文件。</div>" : ""}
-        ${data.parents.length > 1 ? '<div class="gw-base">合并提交 · 相对第一父提交 ' + data.parents[0].slice(0, 9) + "</div>" : ""}
-        <div class="gw-message">${escape(data.message)}</div>
-        <div class="gw-meta"><button data-act="sha" title="复制 ${data.sha}">${data.sha.slice(0, 9)} ${icon("Copy", 12)}</button>
-        <span title="${escape(data.email)}">${escape(data.author)}</span> <time>${date(data.time, true)}</time></div>
-        ${data.committer !== data.author || data.time !== data.committed ? "<div>提交者 " + escape(data.committer) + " · " + date(data.committed, true) + "</div>" : ""}
-        <div class="gw-parents">${parents ? "父提交 " + parents : "根提交"}</div>
-        <div class="gw-labels">${refs.map(badge).join("")}</div>`;
+      renderDetails(data, refs);
       details.scrollTop = 0;
     },
   };

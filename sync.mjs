@@ -1,12 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+
+const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const progressNames = {
+  merge: "合并（Merge）",
+  rebase: "变基（Rebase）",
+  "cherry-pick": "Cherry-Pick",
+  revert: "Revert",
+  bisect: "Bisect",
+};
 
 function explain(error) {
   if (error.killed) return "Git 操作超时，请先 Fetch 核实远端状态。";
   if (!error.cmd) return error.message;
   const message = error.stderr + "\n" + error.stdout;
-  if (/would be overwritten|would be removed|local changes to/i.test(message))
-    return "本地文件会被覆盖。请先处理本地变更，再重试。";
+  if (/your local changes (?:to|would be overwritten)|local changes to/i.test(message))
+    return "目标操作与当前工作区已修改的文件冲突，已中止且未改动仓库。请先提交或暂存相关改动后重试。";
+  if (/would be overwritten|would be removed|would lose untracked files/i.test(message))
+    return "本地未跟踪或被忽略的文件/目录会被覆盖，已中止且未改动仓库。请先处理相关文件后重试。";
   if (
     /not possible to fast-forward|diverg|non-fast-forward|fetch first|rejected.*behind/i.test(
       message,
@@ -59,9 +69,196 @@ function destination(repo, params) {
   return { name, tip };
 }
 
-export function syncOperations(git, repository) {
+function formatConflictList(files) {
+  if (!files.length) return "";
+  const preview = files.slice(0, 5).join("、");
+  return "冲突文件：" + preview + (files.length > 5 ? " 等 " + files.length + " 个文件" : "") + "。";
+}
+
+export function syncOperations(
+  git,
+  repository,
+  inProgressState,
+  { repositoryDirs, parsePorcelainV2, invalidateRepoCache },
+) {
   const busy = new Set();
   const jobs = new Map();
+
+  async function inspectCommitTarget(cwd, expected, sha) {
+    if (typeof sha !== "string" || !oidPattern.test(sha)) throw new Error("提交 ID 无效。");
+    let dirs;
+    try {
+      dirs = await repositoryDirs(cwd);
+    } catch (error) {
+      if (error.stderr?.includes("not a git repository"))
+        throw new Error("仓库或当前分支已改变，请刷新后重试。");
+      throw error;
+    }
+    if (dirs.root !== expected.cwd) throw new Error("仓库或当前分支已改变，请刷新后重试。");
+
+    const { root, gitDir } = dirs;
+    const expectedHead = expected.head ?? "";
+    const [statusRaw, inProgress, metaRaw, pushedRaw, ancestorRaw] = await Promise.all([
+      git(root, ["status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=no"]),
+      inProgressState(gitDir),
+      git(root, ["show", "--no-patch", "--format=%H%x00%P%x00%s", sha + "^{commit}", "--"]).catch(
+        () => "",
+      ),
+      git(
+        root,
+        ["for-each-ref", "--contains=" + sha, "--count=1", "--format=%(refname:short)", "refs/remotes"],
+        true,
+      ),
+      expectedHead && sha !== expectedHead
+        ? git(root, ["merge-base", sha, expectedHead], true)
+        : Promise.resolve(expectedHead ? sha : ""),
+    ]);
+
+    const status = parsePorcelainV2(statusRaw);
+    if (status.head !== expectedHead || status.branch !== (expected.branch ?? ""))
+      throw new Error("仓库或当前分支已改变，请刷新后重试。");
+
+    if (!metaRaw) throw new Error("找不到目标提交，请刷新后重试。");
+    const [resolved, parentLine, ...subjectParts] = metaRaw.trimEnd().split("\0");
+    if (resolved !== sha) throw new Error("找不到目标提交，请刷新后重试。");
+
+    const parents = parentLine ? parentLine.split(" ") : [];
+    const subject = subjectParts.join("\0");
+    const pushedRemote = pushedRaw.trim();
+    const isAncestor = !!status.head && ancestorRaw.trim() === sha;
+    const missingUpstream = !!status.head && !!status.upstreamName && !status.ab;
+    const blocked = inProgress
+      ? "当前仓库有进行中的 " + progressNames[inProgress] + " 操作，请先完成或中止。"
+      : status.conflicts && "当前存在未解决的合并冲突，请先处理冲突。";
+    const area =
+      status.staged && status.unstaged ? "工作区和暂存区" : status.staged ? "暂存区" : "工作区";
+    const stagedBlocked =
+      blocked || (status.staged && "暂存区存在未提交改动，请先提交或取消暂存后再操作。");
+    const dirty =
+      blocked ||
+      ((status.staged || status.unstaged) && area + "存在未提交改动，请先提交或清理后再操作。");
+    const unavailable = !status.head
+      ? "当前仓库还没有提交。"
+      : !status.branch && "当前处于游离 HEAD，请先切换到本地分支。";
+    const merge = parents.length > 1;
+    const latest = sha === status.head;
+    const published = missingUpstream
+      ? "找不到上游跟踪分支，请先 Fetch 核实远端状态。"
+      : pushedRemote && "该提交已推送至远端（" + pushedRemote + "），禁止改写已推送历史。";
+    const outside = !isAncestor && "该提交不在当前分支历史中。";
+    const rewriteBase =
+      unavailable ||
+      (!parents.length && "无法改写根提交。") ||
+      (merge && "不支持改写合并提交。") ||
+      outside ||
+      published;
+    const dropBlocked = rewriteBase || dirty;
+
+    let subsequentCount = 0;
+    let hasMerge = false;
+    if (!dropBlocked && !latest) {
+      const rangeRaw = (
+        await git(root, ["rev-list", "--parents", sha + ".." + status.head, "--"])
+      ).trim();
+      const lines = rangeRaw ? rangeRaw.split("\n") : [];
+      subsequentCount = lines.length;
+      hasMerge = lines.some((line) => line.split(" ").length > 2);
+    }
+
+    const capability = (reason, extra) =>
+      reason ? { enabled: false, reason } : { enabled: true, ...extra };
+    const create = capability(blocked);
+    const cherryPick = capability(
+      unavailable ||
+        (latest && "该提交已是当前分支最新提交（HEAD）。") ||
+        (merge && "暂不支持 Cherry-Pick 合并提交。") ||
+        stagedBlocked,
+    );
+    const revert = capability(
+      unavailable || (merge && "暂不支持 Revert 合并提交。") || outside || stagedBlocked,
+    );
+    const parent = parents[0];
+    const undo = capability(
+      unavailable || (!latest && "仅支持撤销当前分支最新提交（HEAD）。") || rewriteBase || blocked,
+      { parent },
+    );
+    const drop = capability(
+      dropBlocked || (hasMerge && "该提交与 HEAD 之间存在合并提交，不支持删除非线性历史中的提交。"),
+      { parent, subsequentCount },
+    );
+
+    return {
+      repo: { root, head: status.head, branch: status.branch },
+      gitDir,
+      commit: { sha, subject, parents },
+      actions: { create, cherryPick, undo, revert, drop },
+    };
+  }
+
+  async function abortAndExplain(cwd, repo, gitDir, kind, label, sha, error) {
+    const rawConflicts = (
+      await git(cwd, ["diff", "--name-only", "--diff-filter=U", "-z"], true)
+    )
+      .split("\0")
+      .filter(Boolean);
+    const active = await inProgressState(gitDir);
+    const output = (error.stderr ?? "") + "\n" + (error.stdout ?? "");
+    const isEmpty =
+      !rawConflicts.length &&
+      /nothing to commit|previous cherry-pick is now empty|commit is empty|empty commit/i.test(output);
+    const emptyMessage = kind === "cherry-pick"
+      ? "该提交的改动已存在于当前分支，无需重复 Cherry-Pick。"
+      : "该提交的反向改动为空，无需生成新提交。";
+    if (active) {
+      try {
+        await git(cwd, [kind, "--abort"], false, "utf8", 30000);
+      } catch {
+        throw new Error(
+          label +
+            " 失败且自动恢复未完成，请立即在终端检查仓库状态并执行 git " +
+            kind +
+            " --abort。",
+        );
+      }
+      const [afterState, afterHead, afterBranch] = await Promise.all([
+        inProgressState(gitDir),
+        git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], true),
+        git(cwd, ["symbolic-ref", "--quiet", "HEAD"], true),
+      ]);
+      if (
+        afterState ||
+        afterHead.trim() !== repo.head ||
+        afterBranch.trim() !== "refs/heads/" + repo.branch
+      ) {
+        throw new Error(
+          label +
+            " 中止后仓库状态校验未通过，请在终端核实当前分支与提交状态。",
+        );
+      }
+      if (kind === "rebase" && isEmpty)
+        return new Error("重放会导致后续提交变空，为避免静默丢失后续提交，已中止并恢复仓库原状。");
+      if (isEmpty) return new Error(emptyMessage);
+      if (/would be overwritten|would be removed/i.test(output)) return new Error(explain(error));
+      if (rawConflicts.length || /conflict|could not apply|could not revert/i.test(output)) {
+        return new Error(
+          label +
+            "（" +
+            sha.slice(0, 9) +
+            "）时发生冲突，已自动中止并恢复仓库原状。" +
+            formatConflictList(rawConflicts) +
+            "如需手动解决冲突，请在终端执行或交给 AI 处理。",
+        );
+      }
+      return new Error(label + " 未能完成，已自动中止并恢复仓库原状。");
+    }
+
+    return new Error(isEmpty && kind !== "rebase" ? emptyMessage : explain(error));
+  }
+
+  async function commitActions(cwd, params) {
+    const { commit, actions } = await inspectCommitTarget(cwd, params, params.sha);
+    return { commit, actions };
+  }
 
   async function preview(cwd, params) {
     const repo = await repository(cwd);
@@ -94,10 +291,129 @@ export function syncOperations(git, repository) {
   }
 
   async function execute(cwd, params) {
+    const { op, name, remote, target, sha } = params;
+    const run = (...args) => git(cwd, args, false, "utf8", 120000);
+    if (op === "cherry-pick" || op === "undo" || op === "revert" || op === "drop") {
+      const { repo, gitDir, actions } = await inspectCommitTarget(cwd, params, sha);
+      if (op === "cherry-pick") {
+        if (!actions.cherryPick.enabled) throw new Error(actions.cherryPick.reason);
+        try {
+          await run("-c", "core.editor=true", "cherry-pick", sha);
+        } catch (error) {
+          throw await abortAndExplain(cwd, repo, gitDir, "cherry-pick", "Cherry-Pick", sha, error);
+        }
+        return "已 Cherry-Pick 提交 " + sha.slice(0, 9);
+      }
+      if (op === "undo") {
+        if (!actions.undo.enabled) throw new Error(actions.undo.reason);
+        await run("reset", "--mixed", actions.undo.parent);
+        return "已撤销提交 " + sha.slice(0, 9) + "，改动已保留在工作区";
+      }
+      if (op === "revert") {
+        if (!actions.revert.enabled) throw new Error(actions.revert.reason);
+        try {
+          await run("-c", "core.editor=true", "revert", "--no-edit", sha);
+        } catch (error) {
+          throw await abortAndExplain(cwd, repo, gitDir, "revert", "Revert 提交", sha, error);
+        }
+        return "已创建反向提交以 Revert " + sha.slice(0, 9);
+      }
+      const { drop } = actions;
+      if (!drop.enabled) throw new Error(drop.reason);
+      const { parent, subsequentCount } = drop;
+      if (sha === repo.head) {
+        await run(
+          "switch",
+          "--no-overwrite-ignore",
+          "--no-guess",
+          "--no-recurse-submodules",
+          "-C",
+          repo.branch,
+          parent,
+        );
+        return "已删除提交 " + sha.slice(0, 9);
+      }
+      // Rebase can overwrite ignored paths even when a later commit deletes them again.
+      const deleted = await git(cwd, [
+        "log",
+        "--format=",
+        "--no-renames",
+        "--diff-filter=D",
+        "--name-only",
+        "-z",
+        parent + ".." + repo.head,
+        "--",
+      ]);
+      if (deleted) {
+        const others = await git(cwd, [
+          "ls-files",
+          "--others",
+          "--directory",
+          "--no-empty-directory",
+          "-z",
+        ]);
+        const paths = (raw) =>
+          (process.platform === "win32" ? raw.toLowerCase() : raw).split("\0").filter(Boolean);
+        const local = new Set(paths(others).map((path) => path.replace(/\/$/, "")));
+        const removed = new Set(paths(deleted));
+        const overlaps = (files, targets) => {
+          for (let path of files) {
+            while (path) {
+              if (targets.has(path)) return true;
+              path = path.substring(0, path.lastIndexOf("/"));
+            }
+          }
+        };
+        if (overlaps(local, removed) || overlaps(removed, local))
+          throw new Error("重放可能覆盖未跟踪或被忽略的文件，请先移走相关文件。");
+      }
+      const rebase = (empty) =>
+        run(
+          "-c",
+          "core.editor=true",
+          "-c",
+          "rebase.updateRefs=false",
+          "rebase",
+          "--no-autostash",
+          "--empty=" + empty,
+          "--onto",
+          parent,
+          sha,
+        );
+      try {
+        await rebase("stop").catch((error) => {
+          if (!/unrecognized empty type|invalid value for .*empty/i.test(error.stderr)) throw error;
+          return rebase("ask");
+        });
+      } catch (error) {
+        throw await abortAndExplain(cwd, repo, gitDir, "rebase", "删除提交", sha, error);
+      }
+      return "已删除提交 " + sha.slice(0, 9) + "，并保留了后续 " + subsequentCount + " 个提交";
+    }
+    if (op === "create" && params.kind === "commit") {
+      const { repo, actions } = await inspectCommitTarget(cwd, params, sha);
+      if (!repo.head) throw new Error("当前仓库还没有提交。");
+      if (!actions.create.enabled) throw new Error(actions.create.reason);
+      if (typeof name !== "string" || !name || name.startsWith("-") || name === "HEAD")
+        throw new Error("请填写有效的本地分支名。");
+      if ((await git(cwd, ["check-ref-format", "--branch", name])).trimEnd() !== name)
+        throw new Error("请直接填写分支名。");
+      await run(
+        "switch",
+        "--no-overwrite-ignore",
+        "--no-guess",
+        "--no-recurse-submodules",
+        "--no-track",
+        "-c",
+        name,
+        "--",
+        sha,
+      );
+      return "已从 " + sha.slice(0, 9) + " 创建并切换到 " + name;
+    }
+
     const repo = await repository(cwd);
     checkRepo(repo, params);
-    const { op, name, remote, target } = params;
-    const run = (...args) => git(cwd, args, false, "utf8", 120000);
     if (op === "fetch") {
       await run("fetch", "--all", "--no-recurse-submodules");
       return "已更新远程分支";
@@ -107,6 +423,7 @@ export function syncOperations(git, repository) {
       const start = repo.refs.find((r) => r.kind === params.kind && r.name === params.ref);
       if (params.ref && (!start || start.sha !== params.sha))
         throw new Error("目标分支已变化，请刷新后重试。");
+      const startSha = start?.sha ?? repo.head;
       const args = ["switch", "--no-overwrite-ignore", "--no-guess", "--no-recurse-submodules"];
       if (op === "switch" && start?.kind === "heads") {
         if (start.worktree) throw new Error("分支已在工作树中使用：" + start.worktree);
@@ -121,10 +438,11 @@ export function syncOperations(git, repository) {
         if (start?.kind !== "remotes") throw new Error("请选择远程分支。");
         await run(...args, "--track", "-c", name, "--", "refs/remotes/" + start.name);
       } else {
-        await run(...args, "--no-track", "-c", name, "--", start?.sha ?? repo.head);
+        await run(...args, "--no-track", "-c", name, "--", startSha);
       }
       return "已创建并切换到 " + name;
     }
+
     const { tip, name: tracking } = destination(repo, params);
     if (op === "pull" && repo.upstream) {
       await run(
@@ -166,9 +484,13 @@ export function syncOperations(git, repository) {
   // Host RPC has a 10s deadline. Keep network operations alive across short status calls.
   return {
     preview,
+    commitActions,
     async operate(cwd, params) {
-      const common = resolve(cwd, (await git(cwd, ["rev-parse", "--git-common-dir"])).trimEnd());
-      if (busy.has(common)) throw new Error("当前仓库有 Git 操作正在进行。");
+      const { commonDir: common } = await repositoryDirs(cwd);
+      if (busy.has(common)) {
+        if (params.silent && params.op === "fetch") return null;
+        throw new Error("当前仓库有 Git 操作正在进行。");
+      }
       busy.add(common);
       const id = randomUUID();
       const job = { cwd, message: null, error: null };
@@ -179,6 +501,7 @@ export function syncOperations(git, repository) {
           (error) => (job.error = explain(error)),
         )
         .finally(() => {
+          invalidateRepoCache(cwd);
           busy.delete(common);
           setTimeout(() => jobs.delete(id), 60000).unref();
         });

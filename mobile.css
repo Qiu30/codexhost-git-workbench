@@ -69,8 +69,8 @@
   display: grid;
   position: absolute;
   inset: auto 0 auto 12px;
-  height: 218px;
-  grid-template-rows: minmax(0, 1fr) 56px !important;
+  height: 236px;
+  grid-template-rows: minmax(0, 1fr) 82px !important;
   border-left: 2px solid var(--gw-sel);
   border-bottom: 1px solid var(--gw-line);
   z-index: 1;

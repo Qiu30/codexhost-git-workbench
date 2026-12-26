@@ -9,6 +9,8 @@ import { setupReview } from "./review.mjs";
 import { setupSync } from "./actions.mjs";
 import { setupTurnLinks } from "./turns.mjs";
 
+const AUTO_FETCH_MS = 20 * 60 * 1000;
+
 export function activate(api) {
   const bottom = document.querySelector("[data-shell-bottom]");
   if (!bottom) throw new Error("当前 Web 布局没有底部区域");
@@ -30,14 +32,23 @@ export function activate(api) {
     review,
     sync;
   let revision = 0,
+    sessionEpoch = 0,
     more = false,
     loading = false,
     debounce,
     saveTimer;
+  let fetchTimer, focusTimer, refreshing = false, queued = false;
+  const lastAutoFetch = new Map();
   const cache = new Map();
   const alive = (id) => revision === id && !api.signal.aborted;
   const invoke = (method, params) =>
     api.backend.invoke(method, { cwd: repo?.root ?? session.cwd, ...params });
+  const isForeground = () =>
+    !api.signal.aborted &&
+    !prefs.closed &&
+    document.visibilityState === "visible" &&
+    !!session?.cwd &&
+    !session.isRemote;
 
   function notify(message) {
     notice.hidden = false;
@@ -80,6 +91,24 @@ export function activate(api) {
   function favorites() {
     return prefs.pins?.[repo.root] ?? [];
   }
+  function buildBySha(target) {
+    target.bySha = new Map();
+    for (const ref of target.refs) {
+      if (!target.bySha.has(ref.sha)) target.bySha.set(ref.sha, []);
+      const labels = target.bySha.get(ref.sha);
+      if (ref.kind === "heads" && ref.name === target.branch) labels.unshift(ref);
+      else labels.push(ref);
+    }
+  }
+  const treeKey = (target) =>
+    [
+      target.branch,
+      target.head,
+      target.upstream?.name ?? "",
+      target.upstream?.ahead ?? "",
+      target.upstream?.behind ?? "",
+      ...target.refs.map((r) => `${r.kind}\0${r.name}\0${r.sha}\0${r.worktree ?? ""}`),
+    ].join("\n");
   function updateScope() {
     const head = selected?.kind === "head";
     action("head").setAttribute("aria-pressed", String(head));
@@ -101,6 +130,10 @@ export function activate(api) {
   }
   function renderTree() {
     const host = find(".gw-ref-tree");
+    const viewport = host
+      .querySelector("file-tree-container")
+      ?.shadowRoot?.querySelector("[data-file-tree-virtualized-scroll]");
+    const scrollTop = viewport?.scrollTop ?? 0;
     tree?.cleanUp();
     host.replaceChildren();
     tree = branchTree(
@@ -117,6 +150,12 @@ export function activate(api) {
       },
     );
     if (filter.value) tree.setSearch(filter.value);
+    if (scrollTop) {
+      const nextViewport = host
+        .querySelector("file-tree-container")
+        ?.shadowRoot?.querySelector("[data-file-tree-virtualized-scroll]");
+      if (nextViewport) nextViewport.scrollTop = scrollTop;
+    }
   }
   function setScope(ref, rebuild = true) {
     selected = ref;
@@ -125,10 +164,143 @@ export function activate(api) {
     updateScope();
     startLog();
   }
+  function headScope(target = repo) {
+    return { kind: "head", name: "HEAD", sha: target.head };
+  }
+  function rangeScope(kind, target = repo) {
+    if (!target.upstream?.sha) return null;
+    const ahead = kind === "ahead";
+    return {
+      kind,
+      name: ahead ? "待推送" : "待拉取",
+      sha: ahead ? target.head : target.upstream.sha,
+      exclude: ahead ? target.upstream.sha : target.head,
+    };
+  }
+  function resolveScope(current, target) {
+    if (!current) return null;
+    if (current.exclude) return rangeScope(current.kind, target);
+    if (current.kind === "head") return headScope(target);
+    return target.refs.find((ref) => ref.kind === current.kind && ref.name === current.name) ?? null;
+  }
+
+  function clearTimers() {
+    clearTimeout(fetchTimer);
+    clearTimeout(focusTimer);
+    fetchTimer = focusTimer = null;
+  }
+
+  function syncTimers() {
+    clearTimeout(fetchTimer);
+    if (!isForeground()) return;
+    if (prefs.autoFetch && repo?.remotes?.length) {
+      if (!lastAutoFetch.has(repo.root)) lastAutoFetch.set(repo.root, Date.now());
+      const elapsed = Date.now() - lastAutoFetch.get(repo.root);
+      const wait = elapsed >= AUTO_FETCH_MS ? 30000 : AUTO_FETCH_MS - elapsed;
+      fetchTimer = setTimeout(runAutoFetch, wait);
+    }
+  }
+
+  async function runAutoFetch() {
+    fetchTimer = null;
+    if (!isForeground() || !prefs.autoFetch || !repo?.remotes?.length) return;
+    if (!session.running && !refreshing && !loading && !repo.inProgress)
+      await sync.runSilentFetch();
+    syncTimers();
+  }
+
+  function updateHeader() {
+    const head = repo.branch || (repo.head ? "HEAD · " + repo.head.slice(0, 9) : "尚未提交");
+    find(".gw-repo").textContent = repo.name;
+    find(".gw-repo").title = repo.root;
+    find(".gw-head").textContent = find(".gw-head").title = head;
+  }
+
+  async function silentCheck() {
+    if (!isForeground()) return;
+    if (refreshing || sync.isBusy() || sync.isDialogOpen()) {
+      queued = true;
+      return;
+    }
+    queued = false;
+    if (!repo) return inspect(false);
+    refreshing = true;
+    const epoch = sessionEpoch;
+    const stale = () => {
+      if (epoch !== sessionEpoch || !isForeground()) return true;
+      if (sync.isBusy() || sync.isDialogOpen()) queued = true;
+      return queued;
+    };
+    try {
+      const countChanges = local.hidden;
+      const snap = await invoke("refresh", {
+        cwd: session.cwd,
+        refsSig: repo.refsSig,
+        countChanges,
+      });
+      if (stale()) return;
+      if (!snap || snap.root !== repo.root) return inspect(false);
+      if (!snap.unchanged && snap.repo) {
+        const next = snap.repo;
+        const id = revision;
+        const scope = resolveScope(selected, next);
+        const q = query.value.trim();
+        const a = author.value.trim();
+        const count = log.count;
+        const hist = await invoke("history", {
+          head: next.head,
+          tip: scope?.sha ?? "",
+          exclude: scope?.exclude ?? "",
+          query: q,
+          author: a,
+          skip: 0,
+          limit: Math.min(Math.max(100, count), 1000),
+        });
+        if (stale()) return;
+        if (!alive(id) || q !== query.value.trim() || a !== author.value.trim() || count !== log.count) {
+          queued = true;
+          return;
+        }
+        revision++;
+        loading = false;
+        const prevTree = treeKey(repo);
+        repo = next;
+        selected = scope;
+        buildBySha(repo);
+        updateHeader();
+        sync.updateRepo(repo);
+        changes.updateRepo(repo);
+        if (treeKey(repo) !== prevTree) renderTree();
+        updateScope();
+        more = hist.more;
+        const sha = log.replace(repo, hist.commits, updateFiltered());
+        showLogCount();
+        if (!sha) {
+          currentSha = null;
+          files.clear("没有匹配的提交");
+        } else if (sha === currentSha) files.updateRefs(repo.bySha.get(sha) ?? []);
+        else selectCommit(sha, true);
+      }
+      if (countChanges && local.hidden && typeof snap.changeCount === "number") {
+        changes.setCount(snap.changeCount);
+      } else {
+        await changes.refresh(true);
+      }
+    } catch (error) {
+      if (!stale()) console.warn("[git-workbench] 刷新失败", error);
+    } finally {
+      refreshing = false;
+      syncTimers();
+      if (queued) silentCheck();
+    }
+  }
 
   async function inspect(keep = true) {
     review.reset();
     clearTimeout(debounce);
+    clearTimers();
+    sessionEpoch++;
+    queued = false;
     const id = ++revision;
     more = false;
     const prior = repo;
@@ -149,66 +321,54 @@ export function activate(api) {
     }
     showStatus("正在读取仓库…", true);
     try {
-      const result = await invoke("repository");
+      const next = await invoke("repository", { force: true });
       if (!alive(id)) return;
-      if (!result) return showStatus("当前目录不在 Git 仓库中");
-      repo = result;
-      const head = repo.branch || (repo.head ? "HEAD · " + repo.head.slice(0, 9) : "尚未提交");
-      find(".gw-repo").textContent = repo.name;
-      find(".gw-repo").title = repo.root;
-      find(".gw-head").textContent = find(".gw-head").title = head;
-      sync.reset(repo);
-      repo.bySha = new Map();
-      for (const ref of repo.refs) {
-        if (!repo.bySha.has(ref.sha)) repo.bySha.set(ref.sha, []);
-        const labels = repo.bySha.get(ref.sha);
-        if (ref.kind === "heads" && ref.name === repo.branch) labels.unshift(ref);
-        else labels.push(ref);
+      if (!next) {
+        showStatus("当前目录不在 Git 仓库中");
+        syncTimers();
+        return;
       }
+      repo = next;
+      updateHeader();
+      sync.reset(repo);
+      buildBySha(repo);
       if (!keep || prior?.root !== repo.root) {
         selected = null;
         filter.value = query.value = author.value = "";
         expanded = prefs.tree?.root === repo.root ? prefs.tree.paths : undefined;
-      } else if (selected?.exclude) {
-        selected = rangeScope(selected.kind);
-      } else if (selected) {
-        selected =
-          selected.kind === "head"
-            ? headScope()
-            : repo.refs.find((ref) => ref.kind === selected.kind && ref.name === selected.name);
+      } else {
+        selected = resolveScope(selected, repo);
       }
       showStatus("");
       changes.reset(repo);
       renderTree();
       updateScope();
       startLog();
+      syncTimers();
     } catch (error) {
-      if (alive(id)) showStatus("读取仓库失败：" + error.message);
+      if (alive(id)) {
+        showStatus("读取仓库失败：" + error.message);
+        syncTimers();
+      }
     }
   }
-  function headScope() {
-    return { kind: "head", name: "HEAD", sha: repo.head };
-  }
-  function rangeScope(kind) {
-    if (!repo.upstream?.sha) return null;
-    const ahead = kind === "ahead";
-    return {
-      kind,
-      name: ahead ? "待推送" : "待拉取",
-      sha: ahead ? repo.head : repo.upstream.sha,
-      exclude: ahead ? repo.upstream.sha : repo.head,
-    };
-  }
 
-  function startLog() {
-    clearTimeout(debounce);
-    revision++;
-    currentSha = null;
+  function updateFiltered() {
     const filtered = !!(query.value.trim() || author.value.trim());
     find(".gw-history").classList.toggle(
       "gw-filtered",
       filtered || !!selected?.exclude || !!(selected && selected.sha !== repo.head),
     );
+    return filtered;
+  }
+  function showLogCount() {
+    log.message(more ? "向下滚动加载更多" : log.count ? "已显示全部提交" : "没有匹配的提交");
+  }
+  function startLog() {
+    clearTimeout(debounce);
+    revision++;
+    currentSha = null;
+    const filtered = updateFiltered();
     more = true;
     loading = false;
     files.clear("请选择提交");
@@ -233,7 +393,7 @@ export function activate(api) {
       if (!alive(id)) return;
       more = result.more;
       log.append(result.commits, !skip);
-      log.message(more ? "向下滚动加载更多" : log.count ? "已显示全部提交" : "没有匹配的提交");
+      showLogCount();
     } catch (error) {
       if (alive(id)) log.message("加载历史失败：" + error.message, loadMore);
     } finally {
@@ -251,7 +411,13 @@ export function activate(api) {
   }
 
   async function selectCommit(sha, keyboard) {
-    const id = revision;
+    const epoch = sessionEpoch;
+    const rootPath = repo?.root;
+    const valid = () =>
+      !api.signal.aborted &&
+      epoch === sessionEpoch &&
+      repo?.root === rootPath &&
+      currentSha === sha;
     if (!working && sha !== currentSha && !review.isTurn()) review.reset();
     if (!keyboard) panes.show("right");
     if (currentSha === sha && cache.has(sha)) return;
@@ -259,12 +425,12 @@ export function activate(api) {
     files.clear("读取变更中…");
     try {
       const data = cache.get(sha) ?? (await invoke("commit", { sha }));
-      if (!alive(id) || currentSha !== sha) return;
+      if (!valid()) return;
       if (cache.size >= 15) cache.delete(cache.keys().next().value);
       cache.set(sha, data);
       files.render(data, repo.bySha.get(sha) ?? []);
     } catch (error) {
-      if (alive(id) && currentSha === sha) files.clear("读取变更失败：" + error.message);
+      if (valid()) files.clear("读取变更失败：" + error.message);
     }
   }
 
@@ -275,12 +441,16 @@ export function activate(api) {
       next.cwd === session.cwd &&
       next.isRemote === session.isRemote
     ) {
-      if (session.running && !next.running && !prefs.closed) {
-        changes.refresh();
-      }
+      const finishedTurn = session.running && !next.running;
       session = next;
+      if (finishedTurn && !prefs.closed && !session.isRemote) {
+        silentCheck();
+      }
       return;
     }
+    sessionEpoch++;
+    clearTimers();
+    queued = false;
     session = next;
     root.classList.toggle("gw-remote", !!session?.isRemote);
     if (session?.isRemote) find(".gw-remote-info").append(status);
@@ -302,11 +472,16 @@ export function activate(api) {
   async function init() {
     Object.assign(prefs, await api.storage.get());
     if (api.signal.aborted) return;
-    panes = setupLayout(root, find, action, prefs, save, () => {
+    panes = setupLayout(root, find, action, prefs, save, (closed) => {
+      if (closed) {
+        clearTimers();
+        return;
+      }
       if (!repo) inspect(false);
       else {
         if (!log.count) loadMore();
-        changes.refresh();
+        silentCheck();
+        syncTimers();
       }
     });
     review = setupReview(api, root, prefs, save, () => repo, panes, jumpToCommit);
@@ -318,12 +493,18 @@ export function activate(api) {
       find,
       action,
       () => session,
-      inspect,
+      (op) => {
+        if (op === "fetch" && repo) lastAutoFetch.set(repo.root, Date.now());
+        return silentCheck();
+      },
       notify,
       (kind) => {
         showTab(false);
         query.value = author.value = "";
         setScope(rangeScope(kind));
+      },
+      () => {
+        if (queued) silentCheck();
       },
     );
     setupTurnLinks(api, prefs, (list, file) => {
@@ -345,6 +526,11 @@ export function activate(api) {
       input.onchange = () => {
         prefs[input.name] = input.checked;
         save();
+        if (input.name === "autoFetch") {
+          if (input.checked && repo) lastAutoFetch.set(repo.root, Date.now());
+          syncTimers();
+          return;
+        }
         if (input.name === "turnDiff" && session?.isRemote) status.textContent = remoteHint();
         if (!["compact", "showStats"].includes(input.name)) return;
         files.redraw();
@@ -354,10 +540,19 @@ export function activate(api) {
     }
     log = commitLog(find, selectCommit, loadMore);
     setupMobile(api, root, find, action, log, changes);
+    find(".gw-scroll").oncontextmenu = (event) => {
+      const row = event.target.closest(".gw-row");
+      if (!repo || !row || sync.isBusy()) return;
+      const commit = log.commitAt(+row.dataset.index);
+      if (!commit) return;
+      event.preventDefault();
+      sync.openCommitMenu(event.clientX, event.clientY, commit, log.setContextSha);
+    };
     api.track(() => {
       clearTimeout(debounce);
       clearTimeout(saveTimer);
       clearTimeout(hideNotice);
+      clearTimers();
       changes.reset(null);
       preview.dispose();
       tree?.cleanUp();
@@ -368,13 +563,18 @@ export function activate(api) {
     action("refresh").onclick = () => inspect();
     action("changes").onclick = action("wip").onclick = () => showTab(true);
     action("history").onclick = () => showTab(false);
-    window.addEventListener(
-      "focus",
-      () => {
-        if (!prefs.closed) changes.onFocus();
-      },
-      { signal: api.signal },
-    );
+    function scheduleRefresh() {
+      clearTimeout(focusTimer);
+      if (isForeground()) focusTimer = setTimeout(silentCheck, 120);
+    }
+    window.addEventListener("focus", scheduleRefresh, { signal: api.signal });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) clearTimers();
+      else {
+        scheduleRefresh();
+        syncTimers();
+      }
+    }, { signal: api.signal });
     action("all").onclick = () => setScope(null);
     action("head").onclick = () => setScope(headScope());
     action("scope").onclick = () => {
@@ -414,13 +614,16 @@ export function activate(api) {
     root.addEventListener("click", async (e) => {
       const btn = e.target.closest("button");
       if (!btn) return;
-        if (btn.dataset.parent) return jumpToCommit(btn.dataset.parent);
+      if (btn.dataset.parent) return jumpToCommit(btn.dataset.parent);
       if (!["path", "sha"].includes(btn.dataset.act)) return;
+      const size = btn.dataset.act === "sha" ? 12 : 14;
       try {
         await navigator.clipboard.writeText(btn.dataset.act === "path" ? files.path() : currentSha);
-        btn.querySelector("svg").outerHTML = icon("Check", 14);
+        const svg = btn.querySelector("svg");
+        if (svg) svg.outerHTML = icon("Check", size);
         setTimeout(() => {
-          btn.querySelector("svg").outerHTML = icon("Copy", 14);
+          const cur = btn.isConnected ? btn.querySelector("svg") : null;
+          if (cur) cur.outerHTML = icon("Copy", size);
         }, 1100);
       } catch (error) {
         btn.title = "复制失败：" + error.message;

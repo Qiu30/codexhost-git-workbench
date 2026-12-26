@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { crc32 } from "node:zlib";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
-import { lstat, readFile, realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { access, lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { syncOperations } from "./sync.mjs";
@@ -10,8 +10,37 @@ import { syncOperations } from "./sync.mjs";
 const run = promisify(execFile);
 const pageSize = 100;
 const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const refsFormat =
+  "%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(worktreepath)";
+const progressMarkers = [
+  ["MERGE_HEAD", "merge"],
+  ["CHERRY_PICK_HEAD", "cherry-pick"],
+  ["REVERT_HEAD", "revert"],
+  ["rebase-merge", "rebase"],
+  ["rebase-apply", "rebase"],
+  ["BISECT_LOG", "bisect"],
+];
 
-async function git(cwd, args, allowMissing = false, encoding = "utf8", timeout = 15000, input) {
+async function inProgressState(gitDir) {
+  const checks = await Promise.all(
+    progressMarkers.map(([file, kind]) =>
+      access(join(gitDir, file)).then(
+        () => kind,
+        () => null,
+      ),
+    ),
+  );
+  return checks.find(Boolean) ?? null;
+}
+
+async function git(
+  cwd,
+  args,
+  allowMissing = false,
+  encoding = "utf8",
+  timeout = 15000,
+  input,
+) {
   try {
     const job = run(
       "git",
@@ -44,77 +73,324 @@ async function git(cwd, args, allowMissing = false, encoding = "utf8", timeout =
   }
 }
 
+const dirCache = new Map();
+const repoCache = new Map();
 let lastRoot;
-async function repositoryRoot(cwd) {
-  const root = (await git(cwd, ["rev-parse", "--show-toplevel"])).trimEnd();
-  lastRoot = root;
-  return root;
+
+async function hasPath(path) {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-async function repository(cwd) {
-  let root;
-  try {
-    root = await repositoryRoot(cwd);
-  } catch (error) {
-    if (error.stderr?.includes("not a git repository")) return null;
-    throw error;
+async function isCachedDirValid(cwd, info) {
+  if (!(await hasPath(join(info.gitDir, "HEAD")))) return false;
+  let cur = resolve(cwd);
+  const root = resolve(info.root);
+  while (cur !== root) {
+    if (await hasPath(join(cur, ".git"))) return false;
+    const parent = dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
   }
-  const [head, branch, raw, names] = await Promise.all([
-    git(root, ["rev-parse", "--verify", "--quiet", "HEAD"], true),
-    git(root, ["symbolic-ref", "--quiet", "HEAD"], true),
-    git(root, [
-      "for-each-ref",
-      "--sort=refname",
-      "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(worktreepath)",
-      "refs/heads",
-      "refs/remotes",
-      "refs/tags",
-    ]),
-    git(root, ["remote"]),
+  return true;
+}
+
+async function repositoryDirs(cwd, force = false) {
+  const cached = !force && dirCache.get(cwd);
+  if (cached && (await isCachedDirValid(cwd, cached))) {
+    lastRoot = cached.root;
+    return cached;
+  }
+  const [root, rawGitDir, rawCommonDir] = (
+    await git(cwd, ["rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"])
+  )
+    .trimEnd()
+    .split("\n");
+  const info = {
+    root,
+    gitDir: resolve(cwd, rawGitDir),
+    commonDir: resolve(cwd, rawCommonDir),
+  };
+  if (dirCache.size >= 16) dirCache.delete(dirCache.keys().next().value);
+  dirCache.set(cwd, info);
+  dirCache.set(root, info);
+  lastRoot = root;
+  return info;
+}
+async function repositoryRoot(cwd) {
+  return (await repositoryDirs(cwd)).root;
+}
+
+function invalidateRepoCache(cwd) {
+  const cached = dirCache.get(cwd);
+  repoCache.delete(cached?.root ?? cwd);
+}
+
+function parsePorcelainV2(raw) {
+  const tokens = raw.split("\0");
+  let head = "";
+  let branch = "";
+  let upstreamName = "";
+  let ab = null;
+  let staged = false;
+  let unstaged = false;
+  let conflicts = false;
+  let changeCount = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    if (!entry) continue;
+    if (entry.startsWith("# ")) {
+      if (entry.startsWith("# branch.oid ")) {
+        const oid = entry.slice(13);
+        head = oid === "(initial)" ? "" : oid;
+      } else if (entry.startsWith("# branch.head ")) {
+        const name = entry.slice(14);
+        branch = name === "(detached)" ? "" : name;
+      } else if (entry.startsWith("# branch.upstream ")) {
+        upstreamName = entry.slice(18);
+      } else if (entry.startsWith("# branch.ab ")) {
+        const match = /^# branch\.ab \+(\d+) -(\d+)$/.exec(entry);
+        if (match) ab = { ahead: Number(match[1]), behind: Number(match[2]) };
+      }
+      continue;
+    }
+    const kind = entry[0];
+    if (kind === "1" || kind === "2") {
+      changeCount++;
+      const xy = entry.slice(2, 4);
+      if (xy[0] !== ".") staged = true;
+      if (xy[1] !== ".") unstaged = true;
+      if (kind === "2") i++;
+    } else if (kind === "u") {
+      changeCount++;
+      conflicts = true;
+    } else if (kind === "?") {
+      changeCount++;
+    }
+  }
+  return { head, branch, upstreamName, ab, staged, unstaged, conflicts, changeCount };
+}
+
+async function gitMetaStamp(gitDir, commonDir) {
+  const parts = [];
+  const statEntry = async (label, path) => {
+    try {
+      const s = await stat(path);
+      parts.push(`${label}:${s.ino}:${s.size}:${s.mtimeMs}`);
+    } catch {
+      parts.push(`${label}:-`);
+    }
+  };
+  let count = 0;
+  async function walk(dir, prefix) {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return true;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      if (++count > 500) return false;
+      const full = join(dir, entry.name);
+      const rel = prefix + "/" + entry.name;
+      if (entry.isDirectory()) {
+        if (!(await walk(full, rel))) return false;
+      } else {
+        await statEntry(rel, full);
+      }
+    }
+    return true;
+  }
+  async function walkWorktrees() {
+    let entries;
+    try {
+      entries = await readdir(join(commonDir, "worktrees"), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        await statEntry("wt/" + entry.name, join(commonDir, "worktrees", entry.name, "HEAD"));
+      }
+    }
+  }
+  const [headRaw, inProgress, okH, okR, okT] = await Promise.all([
+    readFile(join(gitDir, "HEAD"), "utf8").catch(() => null),
+    inProgressState(gitDir),
+    walk(join(commonDir, "refs/heads"), "h"),
+    walk(join(commonDir, "refs/remotes"), "r"),
+    walk(join(commonDir, "refs/tags"), "t"),
+    walkWorktrees(),
+    statEntry("packed", join(commonDir, "packed-refs")),
+    statEntry("config", join(commonDir, "config")),
+    statEntry("reftable", join(commonDir, "reftable/tables.list")),
   ]);
+  if (headRaw === null || !okH || !okR || !okT) return null;
+  parts.push("HEAD:" + headRaw.trim(), "prog:" + (inProgress ?? ""));
+  parts.sort();
+  return parts.join("\n");
+}
+
+async function buildRepository(root, status, rawRefs, names, inProgress) {
+  const { head, branch, upstreamName, ab } = status;
+  const branchRef = branch ? "refs/heads/" + branch : "";
   const refs = [];
   let upstream = null;
-  for (const line of raw.split("\n")) {
+  for (const line of rawRefs.split("\n")) {
     if (!line) continue;
     const [ref, oid, type, peeled, peeledType, symref, tracking, remote, target, worktree] =
       line.split("\0");
     if (symref || (type !== "commit" && peeledType !== "commit")) continue;
     const [, kind, ...parts] = ref.split("/");
     refs.push({ kind, name: parts.join("/"), sha: peeled || oid, worktree, tracking });
-    if (ref === branch.trim() && tracking) {
+    if (ref === branchRef && tracking) {
       upstream = { name: tracking.replace(/^refs\/remotes\//, ""), remote, target };
     }
   }
   const tip = upstream && refs.find((ref) => ref.kind === "remotes" && ref.name === upstream.name);
   if (tip && head) {
-    const counts = await git(root, [
-      "rev-list",
-      "--left-right",
-      "--count",
-      head.trim() + "..." + tip.sha,
-      "--",
-    ]);
-    const [ahead, behind] = counts.trim().split(/\s+/).map(Number);
+    let ahead, behind;
+    if (ab && upstreamName === upstream.name) {
+      ({ ahead, behind } = ab);
+    } else {
+      const counts = await git(root, [
+        "rev-list",
+        "--left-right",
+        "--count",
+        head + "..." + tip.sha,
+        "--",
+      ]);
+      [ahead, behind] = counts.trim().split(/\s+/).map(Number);
+    }
     Object.assign(upstream, { sha: tip.sha, ahead, behind });
   }
   return {
     root,
     name: basename(root),
-    head: head.trim(),
-    branch: branch.trim().replace(/^refs\/heads\//, ""),
+    head,
+    branch,
     refs,
     remotes: names.trim().split("\n").filter(Boolean),
     upstream,
+    inProgress,
+    refsSig: createHash("sha256")
+      .update([head, branchRef, rawRefs, names, inProgress].join("\0"))
+      .digest("hex"),
   };
 }
 
-async function history(cwd, { tip, head, query, author, skip, exclude }) {
+async function loadRepository(dirs, statusPromise, preStamp) {
+  const { root, gitDir, commonDir } = dirs;
+  // Snapshot .git metadata before querying refs so concurrent writes can only trigger a safe re-read.
+  const metaStamp = preStamp !== undefined ? preStamp : await gitMetaStamp(gitDir, commonDir);
+  const [statusRaw, rawRefs, names, inProgress] = await Promise.all([
+    statusPromise ??
+      git(root, ["status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=no"]),
+    git(root, [
+      "for-each-ref",
+      "--sort=refname",
+      "--format=" + refsFormat,
+      "refs/heads",
+      "refs/remotes",
+      "refs/tags",
+    ]),
+    git(root, ["remote"]),
+    inProgressState(gitDir),
+  ]);
+  const status = parsePorcelainV2(statusRaw);
+  const repo = await buildRepository(root, status, rawRefs, names, inProgress);
+  if (metaStamp) {
+    if (repoCache.size >= 8) repoCache.delete(repoCache.keys().next().value);
+    repoCache.set(root, { metaStamp, repo });
+  } else {
+    repoCache.delete(root);
+  }
+  return { repo, status };
+}
+
+async function repository(cwd, { force = false } = {}) {
+  let dirs;
+  try {
+    dirs = await repositoryDirs(cwd, force);
+  } catch (error) {
+    if (error.stderr?.includes("not a git repository")) return null;
+    throw error;
+  }
+  const { repo } = await loadRepository(dirs);
+  return repo;
+}
+
+async function refresh(cwd, { refsSig, countChanges = true } = {}) {
+  let dirs;
+  try {
+    dirs = await repositoryDirs(cwd);
+  } catch (error) {
+    if (error.stderr?.includes("not a git repository")) return null;
+    throw error;
+  }
+  const statusPromise = countChanges
+    ? git(dirs.root, [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+      ])
+    : null;
+  const stampPromise = gitMetaStamp(dirs.gitDir, dirs.commonDir);
+  const [metaStamp, statusRaw] = await Promise.all([stampPromise, statusPromise]);
+  const status = statusRaw !== null ? parsePorcelainV2(statusRaw) : null;
+  const cached = repoCache.get(dirs.root);
+  const statusMatchesCache =
+    !status ||
+    (cached &&
+      cached.repo.head === status.head &&
+      cached.repo.branch === status.branch &&
+      (cached.repo.upstream?.ahead ?? null) === (status.ab?.ahead ?? null) &&
+      (cached.repo.upstream?.behind ?? null) === (status.ab?.behind ?? null));
+  if (
+    cached &&
+    metaStamp &&
+    cached.metaStamp === metaStamp &&
+    statusMatchesCache &&
+    cached.repo.refsSig === refsSig
+  ) {
+    return {
+      root: dirs.root,
+      unchanged: true,
+      ...(status ? { changeCount: status.changeCount } : {}),
+    };
+  }
+  const { repo, status: loadedStatus } = await loadRepository(
+    dirs,
+    statusRaw !== null ? Promise.resolve(statusRaw) : null,
+    metaStamp,
+  );
+  return {
+    root: dirs.root,
+    unchanged: repo.refsSig === refsSig,
+    ...(repo.refsSig === refsSig ? {} : { repo }),
+    ...(countChanges ? { changeCount: loadedStatus.changeCount } : {}),
+  };
+}
+
+async function history(cwd, { tip, head, query, author, skip, exclude, limit = pageSize }) {
   if (
     (tip && !oidPattern.test(tip)) ||
     (exclude && !oidPattern.test(exclude)) ||
     (head && !oidPattern.test(head)) ||
     !Number.isSafeInteger(skip) ||
     skip < 0 ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 1000 ||
     typeof query !== "string" ||
     typeof author !== "string"
   ) {
@@ -129,7 +405,7 @@ async function history(cwd, { tip, head, query, author, skip, exclude }) {
     "--fixed-strings",
     "-i",
     "--skip=" + skip,
-    "--max-count=" + (pageSize + 1),
+    "--max-count=" + (limit + 1),
   ];
   if (author) args.push("--author=" + author);
   if (/^[0-9a-f]{4,64}$/i.test(query)) {
@@ -163,7 +439,7 @@ async function history(cwd, { tip, head, query, author, skip, exclude }) {
       subject,
     });
   }
-  return { commits: commits.slice(0, pageSize), more: commits.length > pageSize };
+  return { commits: commits.slice(0, limit), more: commits.length > limit };
 }
 
 // Only retain the most recently displayed lists. Object IDs stay in the backend.
@@ -518,8 +794,13 @@ async function blame(cwd, { preview, lines }) {
 
 export function activate(ctx) {
   for (const [name, method] of Object.entries({
-    ...syncOperations(git, repository),
+    ...syncOperations(git, repository, inProgressState, {
+      repositoryDirs,
+      parsePorcelainV2,
+      invalidateRepoCache,
+    }),
     repository,
+    refresh,
     history,
     commit,
     changeCount,

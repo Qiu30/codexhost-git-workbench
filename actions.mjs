@@ -6,6 +6,10 @@ const names = {
   fetch: "抓取远程更新",
   pull: "拉取更新",
   push: "推送提交",
+  "cherry-pick": "Cherry-Pick",
+  undo: "撤销提交",
+  revert: "反向提交",
+  drop: "删除提交",
 };
 const glyphs = {
   switch: "GitBranch",
@@ -15,9 +19,9 @@ const glyphs = {
   push: "ArrowUp",
 };
 
-export function setupSync(api, find, action, session, inspect, notify, filter) {
+export function setupSync(api, find, action, session, onComplete, notify, filter, onDialogClose) {
   const bar = find(".gw-sync");
-  const menu = find(".gw-branch-menu");
+  const menu = find(".gw-menu");
   const dialog = find(".gw-command");
   const form = dialog.querySelector("form");
   const line = find(".gw-route");
@@ -28,10 +32,18 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
   const busy = find(".gw-busy");
   let repo,
     pending,
+    menuRequest,
+    menuCleanup,
     revision = 0;
-  const active = () => repo.refs.find((r) => r.kind === "heads" && r.name === repo.branch);
-  const invoke = (method, params) =>
-    api.backend.invoke(method, { cwd: repo.root, head: repo.head, branch: repo.branch, ...params });
+  const active = (target = repo) =>
+    target.refs.find((r) => r.kind === "heads" && r.name === target.branch);
+  const invokeWith = (target, method, params) =>
+    api.backend.invoke(method, {
+      cwd: target.root,
+      head: target.head,
+      branch: target.branch,
+      ...params,
+    });
 
   function render() {
     bar.hidden = !repo;
@@ -62,22 +74,69 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
     busy.textContent = pending ? names[pending] + "…" : "";
   }
 
-  function pop(x, y, ref) {
-    if (!repo || pending) return;
+  function closeMenu() {
+    menuRequest?.abort();
+    menuRequest = null;
+    if (menu.matches(":popover-open")) menu.hidePopover();
+  }
+  api.track(closeMenu);
+  menu.onbeforetoggle = (event) => {
+    if (event.newState === "closed") {
+      menuCleanup?.();
+      menuCleanup = null;
+    }
+  };
+  menu.onkeydown = (event) => {
+    const items = [...menu.querySelectorAll("button:enabled")];
+    if (!items.length) return;
+    const i = items.indexOf(event.target);
+    const next = { ArrowDown: i + 1, ArrowUp: i < 0 ? -1 : i - 1, Home: 0, End: -1 }[event.key];
+    if (typeof next !== "number") return;
+    event.preventDefault();
+    items[(next + items.length) % items.length].focus();
+  };
+
+  function openMenu(x, y, items, title) {
     menu.replaceChildren();
-    const title = document.createElement("strong");
-    title.textContent = ref?.name || repo.branch || "HEAD";
-    title.title = title.textContent;
-    menu.append(title);
-    function add(op, label, disabled) {
+    if (title) {
+      const head = document.createElement("div");
+      head.className = "gw-menu-head";
+      head.title = title;
+      head.innerHTML = "<span>" + escape(title) + "</span>";
+      menu.append(head);
+    }
+    for (const item of items) {
+      if (!item) {
+        menu.append(document.createElement("hr"));
+        continue;
+      }
+      const [glyph, label, click, capability, danger] = item;
       const b = document.createElement("button");
-      b.innerHTML = icon(glyphs[op]) + escape(label);
-      b.disabled = disabled;
+      b.role = "menuitem";
+      b.disabled = capability?.enabled === false;
+      if (danger) b.dataset.danger = "true";
+      const reason = capability?.reason;
+      b.title = reason || label;
+      b.innerHTML = icon(glyph, 14) + "<span>" + escape(label) +
+        (reason ? "<small>" + escape(reason) + "</small>" : "") + "</span>";
       b.onclick = () => {
         menu.hidePopover();
-        open(op, ref);
+        click();
       };
       menu.append(b);
+    }
+    menu.showPopover();
+    menu.style.left = Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 6)) + "px";
+    menu.style.top = Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 6)) + "px";
+    menu.querySelector("button:enabled")?.focus();
+  }
+
+  function pop(x, y, ref) {
+    if (!repo || pending) return;
+    closeMenu();
+    const items = [];
+    function add(op, label, disabled) {
+      items.push([glyphs[op], label, () => open(op, ref), { enabled: !disabled }]);
     }
     if (ref !== active() || !ref) {
       add(
@@ -95,19 +154,20 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
       for (const op of ["fetch", "pull", "push"])
         add(op, op === "push" && !repo.upstream ? "发布分支…" : names[op], action(op).disabled);
     }
-    menu.showPopover();
-    menu.style.left = Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 6)) + "px";
-    menu.style.top = Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 6)) + "px";
+    openMenu(x, y, items, ref?.name || repo.branch || "HEAD");
   }
 
   function message(text) {
     warning.hidden = !text;
     warning.textContent = text;
   }
-  function show(title, button) {
+
+  function show(title, button, targetRepo = repo, danger = false) {
     const token = ++revision;
+    if (danger) dialog.dataset.danger = "true";
+    else delete dialog.dataset.danger;
     find("#gw-command-title strong").textContent = title;
-    find("#gw-command-title span").textContent = repo.name;
+    find("#gw-command-title span").textContent = targetRepo.name;
     line.replaceChildren();
     body.replaceChildren();
     message("");
@@ -120,14 +180,15 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
     return () => token === revision && dialog.open && !api.signal.aborted;
   }
 
-  async function run(params) {
-    const current = repo;
+  async function run(params, targetRepo = repo) {
+    const current = targetRepo;
     pending = params.op;
     render();
-    dialog.close();
-    let error, result;
+    if (dialog.open) dialog.close();
+    let id, error, result;
     try {
-      const id = await invoke("operate", params);
+      id = await invokeWith(current, "operate", params);
+      if (!id) return queueMicrotask(onDialogClose);
       do {
         await new Promise((r) => setTimeout(r, 400));
         if (api.signal.aborted) return;
@@ -140,20 +201,96 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
       error = e.message;
     } finally {
       pending = null;
+      render();
     }
     if (api.signal.aborted) return;
-    render();
-    if (repo !== current) return;
+    if (repo?.root !== current.root) return onDialogClose();
+    if (params.silent) {
+      if (error) console.warn("[git-workbench] 自动 Fetch 失败", error);
+      return onComplete(id && params.op);
+    }
     if (error) {
-      show(names[params.op] + "失败", "");
+      show(names[params.op] + "失败", "", current);
       message(error);
     } else notify(result);
-    await inspect(params.op === "fetch");
+    await onComplete(id && params.op);
   }
 
-  function open(op, ref) {
-    if (op === "fetch") return run({ op });
-    const { branch, upstream, refs, remotes } = repo;
+  function runCommitAction(op, commit, capability, targetRepo) {
+    const danger = op === "drop";
+    if (!danger && !session().running) {
+      run({ op, sha: commit.sha }, targetRepo);
+      return;
+    }
+    const valid = show(names[op], danger ? "确认删除" : "继续执行", targetRepo, danger);
+    line.textContent = commit.sha.slice(0, 9) + " · " + commit.subject;
+    const p = document.createElement("p");
+    p.textContent = danger
+      ? capability.subsequentCount > 0
+        ? "将永久删除此提交及其改动，并重放后续 " +
+          capability.subsequentCount +
+          " 个提交（提交 ID 会改变）。"
+        : "将从当前分支永久删除此提交及其改动，不会保留到工作区。"
+      : "当前会话的 Agent 正在运行，确认继续执行「" + names[op] + "」吗？";
+    body.append(p);
+    if (danger && session().running)
+      message("当前会话的 Agent 正在运行，建议等任务结束后再更改提交历史。");
+
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      if (!valid() || confirm.disabled || pending) return;
+      run({ op, sha: commit.sha }, targetRepo);
+    };
+  }
+
+  async function openCommitMenu(x, y, commit, setContext) {
+    const target = repo;
+    const copy = async () => {
+      try {
+        await navigator.clipboard.writeText(commit.sha);
+        notify("已复制完整 SHA · " + commit.sha.slice(0, 9));
+      } catch (error) {
+        notify("复制失败：" + error.message);
+      }
+    };
+    const items = [["Copy", "复制完整 SHA", copy]];
+    closeMenu();
+    const request = new AbortController();
+    menuRequest = request;
+    const { signal } = request;
+    document.addEventListener("pointerdown", closeMenu, { capture: true, signal });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") closeMenu();
+    }, { capture: true, signal });
+    try {
+      const info = await invokeWith(target, "commitActions", { sha: commit.sha });
+      if (signal.aborted || api.signal.aborted) return;
+      const { actions } = info;
+      const start = { ...info.commit, kind: "commit", name: commit.sha.slice(0, 9) };
+      items.push(["GitBranchPlus", "从此提交新建分支…", () => open("create", start, target), actions.create]);
+      for (const [op, glyph, label, cap] of [
+        ["cherry-pick", "Cherry", "Cherry-Pick", actions.cherryPick],
+        ["undo", "Undo2", "Undo Commit", actions.undo],
+        ["revert", "RotateCcw", "Revert Commit", actions.revert],
+        ["drop", "Trash2", "Drop Commit…", actions.drop],
+      ]) {
+        if (op === "cherry-pick" || op === "undo") items.push(null);
+        items.push([glyph, label, () => runCommitAction(op, info.commit, cap, target), cap, op === "drop"]);
+      }
+      openMenu(x, y, items);
+      setContext(commit.sha);
+      menuCleanup = () => setContext(null);
+    } catch (error) {
+      if (!signal.aborted && !api.signal.aborted) notify("读取提交操作状态失败：" + error.message);
+    } finally {
+      request.abort();
+      if (menuRequest === request) menuRequest = null;
+    }
+  }
+
+  function open(op, ref, targetRepo = repo) {
+    if (op === "fetch") return run({ op }, targetRepo);
+    const { branch, upstream, refs, remotes } = targetRepo;
     const params = {
       op,
       remote: upstream?.remote ?? null,
@@ -161,13 +298,15 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
       tracked: !!upstream,
     };
     const publish = op === "push" && !upstream;
+    const fromCommit = op === "create" && ref?.kind === "commit";
     const ok = {
       switch: "切换",
       create: "创建并切换",
       pull: "快进拉取",
       push: publish ? "发布分支" : "推送",
     };
-    const valid = show(publish ? "发布分支" : names[op], ok[op]);
+    const title = publish ? "发布分支" : fromCommit ? "从此提交新建分支" : names[op];
+    const valid = show(title, ok[op], targetRepo);
     const moves = op === "switch" || op === "create" || op === "pull";
     const warn = () =>
       moves && session().running ? "当前会话的 Agent 正在运行，建议等任务结束后再更改工作区。" : "";
@@ -197,7 +336,8 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
       if (track) input.select();
       line.textContent =
         op === "create"
-          ? "起点 · " + (ref?.name || branch || repo.head.slice(0, 9))
+          ? "起点 · " +
+            (fromCommit ? ref.name + " · " + ref.subject : ref?.name || branch || targetRepo.head.slice(0, 9))
           : (branch || "HEAD") + " → " + ref.name;
       if (ref) Object.assign(params, { kind: ref.kind, ref: ref.name, sha: ref.sha });
     }
@@ -205,7 +345,7 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
       if (op === "switch" && !ref) {
         const list = document.createElement("select");
         list.setAttribute("aria-label", "目标分支");
-        const current = active();
+        const current = active(targetRepo);
         const options = refs.filter((r) => r.kind !== "tags" && r !== current);
         for (const r of options) {
           const item = new Option(
@@ -253,7 +393,7 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
         list.textContent = "正在读取提交…";
         files.replaceChildren();
         try {
-          const data = await invoke("preview", params);
+          const data = await invokeWith(targetRepo, "preview", params);
           if (!valid() || id !== request) return;
           params.tip = data.tip;
           confirm.disabled = !!data.tip && !data.total && !publish;
@@ -284,7 +424,7 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
               b.setAttribute("aria-pressed", "true");
               files.textContent = "读取文件中…";
               try {
-                const details = await invoke("commit", { sha: commit.sha });
+                const details = await invokeWith(targetRepo, "commit", { sha: commit.sha });
                 if (id !== request || selected !== b) return;
                 files.innerHTML = `<header>变更文件 <small>${details.total}</small>
                   <span class="gw-count">${stats(details)}</span></header>`;
@@ -331,10 +471,14 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
         return;
       }
       if (input.isConnected && !input.hidden) params.name = input.value.trim();
-      run(params);
+      run(params, targetRepo);
     };
   }
   cancel.onclick = () => dialog.close();
+  dialog.addEventListener("close", () => {
+    delete dialog.dataset.danger;
+    onDialogClose?.();
+  });
   action("branches").onclick = () => {
     const rect = action("branches").getBoundingClientRect();
     pop(rect.left, rect.bottom + 3);
@@ -351,9 +495,21 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
     );
   };
   return {
+    openCommitMenu,
+    runSilentFetch() {
+      if (repo && !pending && !dialog.open && !menuRequest && !menu.matches(":popover-open"))
+        return run({ op: "fetch", silent: true });
+    },
+    isBusy: () => !!pending,
+    isDialogOpen: () => dialog.open,
+    updateRepo(next) {
+      closeMenu();
+      repo = next;
+      render();
+    },
     reset(next) {
-      if (menu.matches(":popover-open")) menu.hidePopover();
-      if (dialog.open && !confirm.hidden) dialog.close();
+      closeMenu();
+      if (dialog.open) dialog.close();
       repo = next;
       render();
     },
