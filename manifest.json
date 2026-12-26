@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "git-workbench",
   "name": { "en": "Git Workbench", "zh-CN": "Git 工作台" },
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "Qiu30",
   "repository": "https://github.com/Qiu30/codexhost-git-workbench",
   "description": {
