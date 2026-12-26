@@ -1,4 +1,4 @@
-import { escape, icon } from "./ui.mjs";
+import { escape, icon, stats, syncCount } from "./ui.mjs";
 
 const names = {
   switch: "切换分支",
@@ -20,6 +20,7 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
   const menu = find(".gw-branch-menu");
   const dialog = find(".gw-command");
   const form = dialog.querySelector("form");
+  const line = find(".gw-route");
   const body = find(".gw-command-body");
   const confirm = form.querySelector('[type="submit"]');
   const cancel = form.querySelector('[type="button"]');
@@ -40,8 +41,11 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
       const count = upstream?.[kind];
       const b = action(kind);
       b.hidden = !count;
-      b.textContent = (kind === "ahead" ? "↑ " : "↓ ") + count;
-      b.title = (kind === "ahead" ? "待推送至 " : "待拉取自 ") + upstream?.name + " · 点击筛选提交";
+      if (!count) continue;
+      b.textContent = syncCount(count);
+      const direction = kind === "ahead" ? "待推送至 " : "待拉取自 ";
+      b.title = count + " 个提交" + direction + upstream.name + " · 点击筛选提交";
+      b.setAttribute("aria-label", b.title);
       b.onclick = () => filter(kind);
     }
     action("branches").disabled = !!pending;
@@ -102,7 +106,9 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
   }
   function show(title, button) {
     const token = ++revision;
-    find("#gw-command-title").textContent = title + " · " + repo.name;
+    find("#gw-command-title strong").textContent = title;
+    find("#gw-command-title span").textContent = repo.name;
+    line.replaceChildren();
     body.replaceChildren();
     message("");
     confirm.hidden = !button;
@@ -162,9 +168,6 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
       push: publish ? "发布分支" : "推送",
     };
     const valid = show(publish ? "发布分支" : names[op], ok[op]);
-    const line = document.createElement("div");
-    line.className = "gw-route";
-    body.append(line);
     const moves = op === "switch" || op === "create" || op === "pull";
     const warn = () =>
       moves && session().running ? "当前会话的 Agent 正在运行，建议等任务结束后再更改工作区。" : "";
@@ -242,8 +245,11 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
         params.remote = remote;
         confirm.disabled = true;
         message("");
-        line.textContent =
-          branch + " → " + remote + "/" + params.target.slice("refs/heads/".length);
+        const target = remote + "/" + params.target.slice("refs/heads/".length);
+        line.innerHTML = `
+          <span>${icon("GitBranch", 14)}${escape(branch)}</span>
+          →
+          <span>${icon("Cloud", 14)}${escape(target)}</span>`;
         list.textContent = "正在读取提交…";
         files.replaceChildren();
         try {
@@ -251,8 +257,9 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
           if (!valid() || id !== request) return;
           params.tip = data.tip;
           confirm.disabled = !!data.tip && !data.total && !publish;
-          list.textContent = data.total
-            ? "待推送 " + data.total + (data.total > 100 ? "（最近 100 条）" : "")
+          if (!publish && data.total) confirm.textContent = "推送 " + data.total + " 个提交";
+          list.innerHTML = data.total
+            ? `<header>待推送 <small>${data.total}</small>${data.total > 100 ? "（最近 100 条）" : ""}</header>`
             : "没有新增提交";
           if (publish)
             message("推送后将跟踪 " + data.name + "。" + (data.tip ? "同名远程分支已存在。" : ""));
@@ -269,12 +276,8 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
             const b = document.createElement("button");
             b.type = "button";
             b.title = commit.subject;
-            b.innerHTML =
-              "<code>" +
-              commit.sha.slice(0, 7) +
-              "</code><span>" +
-              escape(commit.subject) +
-              "</span>";
+            b.innerHTML = `<span>${escape(commit.subject)}</span>
+              <code>${icon("GitCommitHorizontal", 14)}${commit.sha.slice(0, 7)}</code>`;
             b.onclick = async () => {
               selected?.setAttribute("aria-pressed", "false");
               selected = b;
@@ -283,10 +286,15 @@ export function setupSync(api, find, action, session, inspect, notify, filter) {
               try {
                 const details = await invoke("commit", { sha: commit.sha });
                 if (id !== request || selected !== b) return;
-                files.textContent = "变更文件 " + details.total;
+                files.innerHTML = `<header>变更文件 <small>${details.total}</small>
+                  <span class="gw-count">${stats(details)}</span></header>`;
                 for (const f of details.files) {
                   const item = document.createElement("div");
-                  item.title = item.textContent = f.status + "  " + f.path;
+                  const index = f.path.lastIndexOf("/") + 1;
+                  item.title = f.oldPath ? f.oldPath + " → " + f.path : f.path;
+                  item.innerHTML = `<b data-status="${f.status}">${f.status}</b>
+                    <span>${escape(f.path.slice(index))}<small>${escape(f.path.slice(0, index))}</small></span>
+                    <span class="gw-count">${stats(f)}</span>`;
                   files.append(item);
                 }
               } catch (e) {

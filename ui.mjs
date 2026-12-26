@@ -37,6 +37,8 @@ import {
   Settings2,
   GitBranchPlus,
   CloudDownload,
+  CloudUpload,
+  GitCommitHorizontal,
   Cloud,
 } from "lucide";
 
@@ -78,6 +80,8 @@ const icons = {
   Settings2,
   GitBranchPlus,
   CloudDownload,
+  CloudUpload,
+  GitCommitHorizontal,
   Cloud,
 };
 
@@ -138,6 +142,16 @@ export function date(time, full = false) {
   return full ? day + " " + clock : d.toDateString() === new Date().toDateString() ? clock : day;
 }
 
+export function syncCount(count) {
+  return count > 99 ? "99+" : count ? String(count) : "";
+}
+
+export function stats(file) {
+  return file.binary
+    ? "二进制"
+    : `<span class="gw-plus">+${file.added}</span> <span class="gw-minus">−${file.removed}</span>`;
+}
+
 export function badge(ref) {
   const label = ref.name;
   return (
@@ -167,7 +181,8 @@ export function layout() {
         <strong class="gw-repo"></strong>
         <div class="gw-sync" hidden>
           <button data-act="branches" title="切换分支与同步">${icon("GitBranch", 14)}<span class="gw-head"></span>${icon("ChevronDown", 12)}</button>
-          <button data-act="ahead" hidden></button><button data-act="behind" hidden></button>
+          <button data-act="behind" hidden></button>
+          <button data-act="ahead" hidden></button>
           <div class="gw-actions">
             ${button("create", "GitBranchPlus", "新建并切换分支")}
             <button data-act="fetch" title="抓取远程更新">${icon("CloudDownload")}<span>Fetch</span></button>
@@ -194,7 +209,11 @@ export function layout() {
     <div class="gw-branch-menu" popover="auto"></div>
     <dialog class="gw-command" aria-labelledby="gw-command-title">
       <form>
-        <strong id="gw-command-title"></strong>
+        <header class="gw-command-head">
+          ${icon("CloudUpload", 21)}
+          <div id="gw-command-title"><strong></strong><span></span></div>
+          <div class="gw-route"></div>
+        </header>
         <div class="gw-command-body"></div>
         <div class="gw-warning" role="alert" hidden></div>
         <footer><button type="button">取消</button><button type="submit"></button></footer>

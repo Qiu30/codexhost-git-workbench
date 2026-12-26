@@ -1,6 +1,6 @@
 import { fileTree } from "./file-tree.mjs";
 import { FileTree } from "@pierre/trees";
-import { icon, badge, escape, date, sprite } from "./ui.mjs";
+import { icon, badge, escape, date, sprite, stats, syncCount } from "./ui.mjs";
 
 const groups = { heads: "本地分支", remotes: "远程分支", tags: "标签" };
 const states = {
@@ -23,6 +23,16 @@ export function branchTree(host, repo, selected, favorites, expanded, onSelect, 
   const refs = new Map();
   const byPath = {};
   const active = repo.refs.find((ref) => ref.kind === "heads" && ref.name === repo.branch);
+  const { behind, ahead } = repo.upstream ?? {};
+  const headDecoration = { text: "HEAD", title: "当前分支" };
+  if (behind || ahead) {
+    headDecoration.parts = [
+      { text: syncCount(behind), color: "var(--gw-behind)" },
+      { text: syncCount(ahead), color: "var(--gw-ahead)" },
+    ];
+    if (behind) headDecoration.title += " · 待拉取 " + behind;
+    if (ahead) headDecoration.title += " · 待推送 " + ahead;
+  }
   const open = new Set(expanded ?? ["本地分支/", "收藏/"]);
   for (const ref of repo.refs) {
     const path = refPath(ref);
@@ -52,11 +62,30 @@ export function branchTree(host, repo, selected, favorites, expanded, onSelect, 
       "data-gw-ref": refs.get(row.path)?.kind,
       "data-current": active && refs.get(row.path) === active ? "true" : undefined,
     }),
-    unsafeCSS:
-      '[data-current=true] {color:var(--trees-accent);font-weight:600} [data-item-section="decoration"] {flex:none;font-size:10px} [data-item-section="content"] {min-width:0}',
+    unsafeCSS: `
+      [data-current=true] {color:var(--trees-accent);font-weight:600}
+      [data-current][aria-selected=true] {color:var(--gw-fg);font-weight:400}
+      [data-item-section="decoration"] {flex:none;font-size:10px}
+      [data-current] [data-item-section="decoration"] > span {
+        display:flex; align-items:center; gap:7px; margin-left:clamp(0px, 12cqi - 10px, 14px);
+      }
+      [data-current] [data-item-section="decoration"] span span:not(:empty) {
+        display:inline-flex; align-items:center; gap:2px; font-size:11.5px; font-weight:400;
+      }
+      [data-current] [data-item-section="decoration"] span span:empty {display:none}
+      [data-current] [data-item-section="decoration"] span span::before {
+        content:""; width:10px; height:10px; background:currentColor; mask:var(--gw-sync-arrow);
+      }
+      [data-current] [data-item-section="decoration"] span span:last-child::before {transform:rotate(180deg)}
+      @container (max-width:105px) {
+        [data-current] [data-item-section="decoration"] > span {gap:2px;margin:0}
+        [data-current] [data-item-section="decoration"] span span:not(:empty) {gap:0;font-size:10px}
+      }
+      [data-item-section="content"] {min-width:0}
+    `,
     renderRowDecoration: ({ item }) => {
       const ref = refs.get(item.path);
-      if (ref && ref === active) return { text: "HEAD", title: "当前分支" };
+      if (ref && ref === active) return headDecoration;
       if (ref && favorites.includes(refPath(ref))) return { icon: "gw-Star", title: "已收藏" };
       return null;
     },
@@ -72,16 +101,6 @@ export function branchTree(host, repo, selected, favorites, expanded, onSelect, 
 
 function count(file) {
   return file.binary ? "二进制" : "+" + file.added + " −" + file.removed;
-}
-
-function stats(file) {
-  return file.binary
-    ? "二进制"
-    : '<span class="gw-plus">+' +
-        file.added +
-        '</span> <span class="gw-minus">−' +
-        file.removed +
-        "</span>";
 }
 
 export function bindOpen(host, open) {
