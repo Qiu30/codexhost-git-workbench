@@ -8,6 +8,7 @@ import { mountDiff } from "./diff.mjs";
 import { setupReview } from "./review.mjs";
 import { setupSync } from "./actions.mjs";
 import { setupTurnLinks } from "./turns.mjs";
+import { setupContext } from "./context.mjs";
 
 const AUTO_FETCH_MS = 20 * 60 * 1000;
 
@@ -20,6 +21,7 @@ export function activate(api) {
   const find = (selector) => root.querySelector(selector);
   const action = (id) => find('[data-act="' + id + '"]');
   const status = find(".gw-status");
+  const workspace = find(".gw-workspace");
   const body = find(".gw-body");
   const local = find(".gw-local");
   const notice = find(".gw-notice");
@@ -35,6 +37,7 @@ export function activate(api) {
     sessionEpoch = 0,
     more = false,
     loading = false,
+    workspaceKey = "",
     debounce,
     saveTimer;
   let fetchTimer, focusTimer, refreshing = false, queued = false;
@@ -42,7 +45,7 @@ export function activate(api) {
   const cache = new Map();
   const alive = (id) => revision === id && !api.signal.aborted;
   const invoke = (method, params) =>
-    api.backend.invoke(method, { cwd: repo?.root ?? session.cwd, ...params });
+    api.backend.invoke(method, { cwd: repo?.root ?? session?.cwd, ...params });
   const isForeground = () =>
     !api.signal.aborted &&
     !prefs.closed &&
@@ -314,9 +317,14 @@ export function activate(api) {
     files.clear("");
     find(".gw-repo").textContent = find(".gw-head").textContent = "";
     find(".gw-repo").title = find(".gw-head").title = "";
-    action("refresh").disabled = !session?.cwd || session.isRemote;
-    if (action("refresh").disabled) {
-      showStatus(session?.isRemote ? remoteHint() : "打开本地项目会话以查看 Git 历史");
+    const group = session?.kind === "group";
+    const canRetry = group && session.roomId && !session.loading;
+    action("refresh").disabled = !!session?.isRemote || (!session?.cwd && !canRetry);
+    if (!session?.cwd || session.isRemote) {
+      if (group && session.isRemote) showStatus("远程群聊暂不支持本地 Git 浏览");
+      else if (group && session.loading) showStatus("正在读取群聊工作区…", true);
+      else if (group) showStatus(session.error || "当前群聊没有可用的本地工作目录");
+      else showStatus(session?.isRemote ? remoteHint() : "打开本地项目会话以查看 Git 历史");
       return;
     }
     showStatus("正在读取仓库…", true);
@@ -435,10 +443,26 @@ export function activate(api) {
   }
 
   function switchSession(next) {
+    const group = next?.kind === "group";
+    root.classList.toggle("gw-group", group);
+    workspace.hidden = !(group && !next.isRemote && next.targets?.length >= 2);
+    const nextKey = workspace.hidden
+      ? ""
+      : next.targets.map(({ key, label }) => key + "\0" + label).join("\n");
+    if (nextKey !== workspaceKey) {
+      workspaceKey = nextKey;
+      const options = workspace.hidden ? [] : next.targets.map(({ key, label }) => new Option(label, key));
+      workspace.replaceChildren(...options);
+    }
+    if (!workspace.hidden) workspace.value = next.selectedKey;
+    workspace.title = group ? next.cwd ?? "" : "";
     if (
       session &&
-      next?.id === session.id &&
+      next?.kind === session.kind &&
+      next.id === session.id &&
       next.cwd === session.cwd &&
+      next.loading === session.loading &&
+      next.error === session.error &&
       next.isRemote === session.isRemote
     ) {
       const finishedTurn = session.running && !next.running;
@@ -473,6 +497,7 @@ export function activate(api) {
     Object.assign(prefs, await api.storage.get());
     if (api.signal.aborted) return;
     panes = setupLayout(root, find, action, prefs, save, (closed) => {
+      context.setClosed(closed);
       if (closed) {
         clearTimers();
         return;
@@ -506,6 +531,7 @@ export function activate(api) {
       () => {
         if (queued) silentCheck();
       },
+      () => changes.syncBusy(),
     );
     setupTurnLinks(api, prefs, (list, file) => {
       review.open(list, file, null, !!prefs.maximizeTurn);
@@ -531,7 +557,8 @@ export function activate(api) {
           syncTimers();
           return;
         }
-        if (input.name === "turnDiff" && session?.isRemote) status.textContent = remoteHint();
+        if (input.name === "turnDiff" && session?.isRemote && session.kind === "session")
+          status.textContent = remoteHint();
         if (!["compact", "showStats"].includes(input.name)) return;
         files.redraw();
         changes.redraw();
@@ -564,7 +591,9 @@ export function activate(api) {
       panes.dispose();
       log.dispose();
     });
-    action("refresh").onclick = () => inspect();
+    action("refresh").onclick = () =>
+      session?.kind === "group" && !session.cwd ? context.refresh() : inspect();
+    workspace.onchange = () => context.selectTarget(workspace.value);
     action("changes").onclick = action("wip").onclick = () => showTab(true);
     action("history").onclick = () => showTab(false);
     function scheduleRefresh() {
@@ -633,8 +662,12 @@ export function activate(api) {
         btn.title = "复制失败：" + error.message;
       }
     });
-    api.track(api.session.onChange(switchSession));
-    switchSession(api.session.getActive());
+    const context = setupContext(api, {
+      closed: !!prefs.closed,
+      onChange: switchSession,
+      onRoomActivity: silentCheck,
+      notify,
+    });
   }
   init().catch((error) => {
     if (!api.signal.aborted) showStatus("工作台初始化失败：" + error.message);

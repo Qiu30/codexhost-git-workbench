@@ -200,6 +200,7 @@ export function layout() {
         </div>
         <button class="gw-tab" data-act="history" aria-pressed="true">提交历史</button>
         <button class="gw-tab" data-act="changes" aria-pressed="false">本地变更<small class="gw-number"></small></button>
+        <select class="gw-workspace" aria-label="切换群聊工作目录" hidden></select>
         <strong class="gw-repo"></strong>
         <div class="gw-sync" hidden>
           <button data-act="branches" title="切换分支与同步">${icon("GitBranch", 14)}<span class="gw-head"></span>${icon("ChevronDown", 12)}</button>

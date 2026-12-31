@@ -43,14 +43,29 @@ function isAiConfigured(ai) {
   return local || !!(typeof ai.apiKey === "string" && ai.apiKey.trim());
 }
 
+function groupComposerInputs(page) {
+  const excluded = ".git-wb, [data-group-queue-editor], [data-group-memory-panel]";
+  const action = page.querySelector("[data-group-composer-action]");
+  if (!action || action.closest(excluded)) return [];
+  for (let area = action.parentElement; area && area !== page; area = area.parentElement) {
+    const inputs = [...area.querySelectorAll("textarea")].filter((el) => !el.closest(excluded));
+    if (inputs.length) return inputs.length === 1 ? inputs : [];
+  }
+  return [];
+}
+
 function insertIntoChatComposer(text) {
-  const roots = [document.querySelector("[data-conversation-session]"), document].filter(Boolean);
+  const page = document.querySelector("[data-group-chat-page]");
+  const roots = page ? [page] : [document.querySelector("[data-conversation-session]"), document];
   for (const scope of roots) {
-    const candidates = [
-      ...scope.querySelectorAll('textarea:not([disabled]):not([readonly]), [contenteditable="true"]'),
-    ];
+    if (!scope) continue;
+    const candidates = page
+      ? groupComposerInputs(page)
+      : scope.querySelectorAll('textarea:not([disabled]):not([readonly]), [contenteditable="true"]');
     for (const el of candidates) {
       if (
+        el.disabled ||
+        el.readOnly ||
         el.closest(".git-wb") ||
         el.getClientRects().length === 0 ||
         getComputedStyle(el).visibility === "hidden"
@@ -199,12 +214,16 @@ export function createCommitBox({
   }
 
   function buildFallbackPrompt(stagedPaths) {
+    const { repo } = getState();
+    const source = getSession?.()?.kind === "group" && repo?.root
+      ? "当前仓库（" + repo.root + "）"
+      : "当前仓库";
     const extraRule = prefs.ai?.prompt?.trim() ? " 额外要求：" + prefs.ai.prompt.trim() : "";
     if (stagedPaths.length) {
       const shown = stagedPaths.slice(0, 20).join("、");
       const more = stagedPaths.length > 20 ? " 等共 " + stagedPaths.length + " 个文件" : "";
       return (
-        "请查看当前仓库已暂存的改动（" +
+        "请查看" + source + "已暂存的改动（" +
         shown +
         more +
         "），帮我生成一条简洁规范的中文 Git 提交消息（遵循 Conventional Commits 规范，只输出提交消息本身）。" +
@@ -213,12 +232,12 @@ export function createCommitBox({
     }
     if (amendBox.checked) {
       return (
-        "请查看当前仓库最新一次提交（HEAD）的改动，帮我重新润色一条简洁规范的中文 Git 提交消息（遵循 Conventional Commits 规范，只输出提交消息本身）。" +
+        "请查看" + source + "最新一次提交（HEAD）的改动，帮我重新润色一条简洁规范的中文 Git 提交消息（遵循 Conventional Commits 规范，只输出提交消息本身）。" +
         extraRule
       );
     }
     return (
-      "请查看当前仓库当前的未提交改动，帮我生成一条简洁规范的中文 Git 提交消息（遵循 Conventional Commits 规范，只输出提交消息本身）。" +
+      "请查看" + source + "当前的未提交改动，帮我生成一条简洁规范的中文 Git 提交消息（遵循 Conventional Commits 规范，只输出提交消息本身）。" +
       extraRule
     );
   }

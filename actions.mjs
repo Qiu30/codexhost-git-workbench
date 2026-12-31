@@ -21,7 +21,7 @@ const glyphs = {
   push: "ArrowUp",
 };
 
-export function setupSync(api, find, action, session, onComplete, notify, filter, onDialogClose) {
+export function setupSync(api, find, action, session, onComplete, notify, filter, onDialogClose, onBusyChange) {
   const bar = find(".gw-sync");
   const menu = find(".gw-menu");
   const dialog = find(".gw-command");
@@ -49,6 +49,7 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
 
   function render() {
     bar.hidden = !repo;
+    onBusyChange?.();
     if (!repo) return;
     const { upstream, remotes, branch, head } = repo;
     for (const kind of ["ahead", "behind"]) {
@@ -183,7 +184,7 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
     span.textContent = "强制删除（即使包含未合并提交，-D）";
     label.append(forceBox, span);
     body.append(p, label);
-    if (session().running)
+    if (session()?.running)
       message("当前会话的 Agent 正在运行，建议等任务结束后再删除分支。");
 
     form.onsubmit = (e) => {
@@ -244,6 +245,7 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
     }
     if (api.signal.aborted) return false;
     if (repo?.root !== current.root) {
+      if (error && !params.silent) notify(current.name + "：" + error);
       onDialogClose();
       return false;
     }
@@ -371,7 +373,7 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
 
   function runCommitAction(op, commit, capability, targetRepo) {
     const danger = op === "drop";
-    if (!danger && !session().running) {
+    if (!danger && !session()?.running) {
       run({ op, sha: commit.sha }, targetRepo);
       return;
     }
@@ -386,7 +388,7 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
         : "将从当前分支永久删除此提交及其改动，不会保留到工作区。"
       : "当前会话的 Agent 正在运行，确认继续执行「" + names[op] + "」吗？";
     body.append(p);
-    if (danger && session().running)
+    if (danger && session()?.running)
       message("当前会话的 Agent 正在运行，建议等任务结束后再更改提交历史。");
 
     form.onsubmit = (e) => {
@@ -462,7 +464,7 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
     const valid = show(title, ok[op], targetRepo);
     const moves = op === "switch" || op === "create" || op === "pull";
     const warn = () =>
-      moves && session().running ? "当前会话的 Agent 正在运行，建议等任务结束后再更改工作区。" : "";
+      moves && session()?.running ? "当前会话的 Agent 正在运行，建议等任务结束后再更改工作区。" : "";
     message(warn());
     const input = document.createElement("input");
     input.placeholder = "本地分支名";

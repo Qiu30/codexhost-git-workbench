@@ -270,6 +270,7 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
   function syncBusy() {
     commitBox.update();
     const busy = mutating || !!getSync?.()?.isBusy();
+    find(".gw-workspace").disabled = busy;
     for (const tri of host.querySelectorAll(".gw-tri")) tri.disabled = busy;
   }
 
@@ -853,6 +854,7 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
 
   return {
     refresh,
+    syncBusy,
     setCount(n) {
       updateCount(n, false);
     },

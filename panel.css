@@ -219,6 +219,33 @@
 .git-wb.gw-remote .gw-bar-start {
   min-width: 0;
 }
+.git-wb .gw-bar-start:has(.gw-workspace:not([hidden])) {
+  min-width: 0;
+  flex-basis: auto;
+}
+.git-wb .gw-workspace:not([hidden]) ~ .gw-sync {
+  min-width: 0;
+}
+.git-wb .gw-workspace {
+  width: clamp(96px, 16cqw, 224px);
+  min-width: 76px;
+  height: 26px;
+  padding-inline: 4px;
+  font: inherit;
+  color: var(--gw-fg);
+  background: var(--gw-bg);
+  border: 1px solid var(--gw-line);
+  border-radius: 5px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.git-wb .gw-workspace:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.git-wb:is(.gw-closed, .gw-reviewing, .gw-remote) .gw-workspace {
+  display: none;
+}
 .git-wb .gw-bar [data-act="fold"] {
   width: 36px;
 }
@@ -1210,15 +1237,23 @@
   background: var(--gw-brand);
   border-color: transparent;
 }
-@container (max-width: 950px) {
-  .git-wb .gw-actions span {
+@container (max-width: 1150px) {
+  .git-wb .gw-workspace:not([hidden]) ~ .gw-repo {
     display: none;
   }
+}
+@container (max-width: 950px) {
+  .git-wb .gw-workspace {
+    width: 15cqw;
+  }
+  .git-wb .gw-workspace:not([hidden]) ~ .gw-sync .gw-actions,
+  .git-wb .gw-actions span,
   .git-wb .gw-repo {
     display: none;
   }
 }
 @container (max-width: 720px) {
+  .git-wb .gw-workspace:not([hidden]) ~ .gw-sync :is([data-act="ahead"], [data-act="behind"], .gw-busy),
   .git-wb .gw-actions {
     display: none;
   }
