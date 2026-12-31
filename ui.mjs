@@ -156,12 +156,16 @@ export function escape(value) {
     .replaceAll("'", "&#39;");
 }
 
-export function date(time, full = false) {
+export function date(time, full = false, compact = false) {
   const d = new Date(time * 1000);
   const pad = (n) => String(n).padStart(2, "0");
   const day = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
   const clock = pad(d.getHours()) + ":" + pad(d.getMinutes());
-  return full ? day + " " + clock : d.toDateString() === new Date().toDateString() ? clock : day;
+  if (full) return day + " " + clock;
+  const today = new Date();
+  if (d.toDateString() === today.toDateString()) return clock;
+  if (!compact) return day;
+  return day.slice(d.getFullYear() === today.getFullYear() ? 5 : 2);
 }
 
 export function syncCount(count) {

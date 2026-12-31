@@ -13,9 +13,30 @@
   padding-inline: 3px;
   overflow-x: auto;
 }
+.git-wb.gw-mobile:not(.gw-closed, .gw-reviewing) .gw-bar {
+  touch-action: pan-x;
+}
+.git-wb.gw-mobile:not(.gw-closed, .gw-reviewing, [data-pull]) {
+  transition: translate 150ms ease-out;
+}
+.git-wb.gw-mobile[data-pull]::after {
+  content: attr(data-pull);
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 5;
+  text-align: center;
+  font-size: 10px;
+  line-height: 11px;
+  color: var(--gw-brand);
+  background: var(--gw-bg);
+  pointer-events: none;
+}
 .git-wb.gw-mobile .gw-grip {
   height: 10px;
   background: linear-gradient(var(--gw-muted), var(--gw-muted)) center 1px / 32px 3px no-repeat;
+}
+.git-wb.gw-mobile .gw-grip.gw-will-fold {
+  background: var(--gw-brand);
 }
 .git-wb.gw-mobile .gw-bar button {
   min-height: 34px;
@@ -27,7 +48,15 @@
 }
 .git-wb.gw-mobile .gw-bar-start {
   padding-left: 0;
-  flex-basis: auto;
+}
+@container (max-width: 389px) {
+  .git-wb.gw-mobile .gw-bar .gw-tab {
+    padding-inline: 1px;
+  }
+  .git-wb.gw-mobile .gw-sync,
+  .git-wb.gw-mobile .gw-bar [data-act="branches"] {
+    min-width: 40px;
+  }
 }
 .git-wb.gw-mobile .gw-workspace {
   width: 28cqw;
@@ -71,6 +100,20 @@
 .git-wb.gw-mobile .gw-row {
   height: 38px;
 }
+.git-wb.gw-mobile .gw-row time {
+  width: auto;
+  min-width: 36px;
+  flex: none;
+  white-space: nowrap;
+}
+.git-wb.gw-mobile .gw-row .gw-labels {
+  max-width: min(110px, calc((100% - var(--lanes)) * 0.28));
+  gap: 3px;
+}
+.git-wb.gw-mobile .gw-badge {
+  padding-inline: 3px;
+  gap: 2px;
+}
 .git-wb.gw-mobile .gw-row .gw-rail svg {
   transform: scaleY(calc(38 / 26));
 }
@@ -88,6 +131,16 @@
 .git-wb.gw-mobile .gw-side .gw-horizontal,
 .git-wb.gw-mobile .gw-file-info {
   display: none;
+}
+.git-wb.gw-mobile .gw-files .gw-tools {
+  gap: 2px;
+  padding-inline: 4px;
+}
+.git-wb.gw-mobile .gw-files .gw-count {
+  gap: 3px;
+}
+.git-wb.gw-mobile .gw-detail-author {
+  flex-wrap: nowrap;
 }
 .git-wb.gw-mobile .gr-bar :is([data-act="previous"], [data-act="next"], .gr-index) {
   display: inline-flex;

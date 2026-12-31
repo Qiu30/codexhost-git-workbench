@@ -33,7 +33,23 @@ export function setupMobile(api, root, find, action, log, changes) {
     gestures?.abort();
     if (mobile) {
       gestures = new AbortController();
-      bindPullDown(find, gestures.signal);
+      const content = find(".gd-review .gd-content");
+      bindPullDown(find(".gr-review"), gestures.signal, {
+        targets: [find(".gd-review .gd-name"), content],
+        label: "关闭",
+        canStart: (e) => e.currentTarget !== content || content.scrollTop <= 0,
+        dismiss: () => action("close").click(),
+      });
+      const canFold = () => !root.matches(".gw-closed, .gw-reviewing");
+      bindPullDown(root, gestures.signal, {
+        targets: [find(".gw-bar")],
+        label: "收起",
+        maxPull: 88,
+        canStart: (e) => canFold() && !e.target.closest("select, input"),
+        dismiss: () => {
+          if (canFold()) action("fold").click();
+        },
+      });
     }
   }
   const observer = new MutationObserver(syncLayout);
@@ -46,10 +62,7 @@ export function setupMobile(api, root, find, action, log, changes) {
   });
 }
 
-function bindPullDown(find, signal) {
-  const panel = find(".gr-review");
-  const content = find(".gd-review .gd-content");
-  const close = find('.gr-bar [data-act="close"]');
+function bindPullDown(panel, signal, { targets, label, canStart, dismiss, maxPull = Infinity }) {
   let start, dragging = false;
   function cancel() {
     start = null;
@@ -59,11 +72,10 @@ function bindPullDown(find, signal) {
   }
   const options = { signal };
   signal.addEventListener("abort", cancel, { once: true });
-  for (const target of [find(".gd-review .gd-name"), content]) {
+  for (const target of targets) {
     target.addEventListener("touchstart", (e) => {
       cancel();
-      if (e.touches.length === 1 && (target !== content || content.scrollTop <= 0))
-        start = e.touches[0];
+      if (e.touches.length === 1 && canStart(e)) start = e.touches[0];
     }, { ...options, passive: true });
     target.addEventListener("touchmove", (e) => {
       if (!start) return;
@@ -73,14 +85,14 @@ function bindPullDown(find, signal) {
       if (!e.cancelable || e.touches.length !== 1 || (!dragging && dy <= dx * 1.5)) return cancel();
       e.preventDefault();
       dragging = true;
-      panel.style.translate = "0 " + Math.max(0, dy) + "px";
-      panel.dataset.pull = dy >= 56 ? "松手关闭" : "下拉关闭";
+      panel.style.translate = "0 " + Math.min(maxPull, Math.max(0, dy)) + "px";
+      panel.dataset.pull = (dy >= 56 ? "松手" : "下拉") + label;
     }, { ...options, passive: false });
     target.addEventListener("touchcancel", cancel, options);
     target.addEventListener("touchend", (e) => {
-      const dismiss = dragging && e.changedTouches[0].clientY - start.clientY >= 56;
+      const reached = dragging && !e.touches.length && e.changedTouches[0].clientY - start.clientY >= 56;
       cancel();
-      if (dismiss) close.click();
+      if (reached) dismiss();
     }, options);
   }
 }

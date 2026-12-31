@@ -149,6 +149,9 @@
 .git-wb .gw-grip:hover {
   border-top: 2px solid var(--gw-brand);
 }
+.git-wb .gw-grip.gw-will-fold {
+  background-color: var(--gw-brand);
+}
 .git-wb :is(.gw-bar, .gw-tools, .gw-quick, .gw-labels, .gw-badge, .gw-count) {
   display: flex;
   align-items: center;
@@ -210,20 +213,6 @@
   padding-left: 5px;
   align-items: center;
   gap: inherit;
-  flex: 0 1 calc(50% - 24px);
-  min-width: min-content;
-}
-.git-wb.gw-reviewing .gw-bar-start {
-  flex-basis: auto;
-}
-.git-wb.gw-remote .gw-bar-start {
-  min-width: 0;
-}
-.git-wb .gw-bar-start:has(.gw-workspace:not([hidden])) {
-  min-width: 0;
-  flex-basis: auto;
-}
-.git-wb .gw-workspace:not([hidden]) ~ .gw-sync {
   min-width: 0;
 }
 .git-wb .gw-workspace {
@@ -246,8 +235,13 @@
 .git-wb:is(.gw-closed, .gw-reviewing, .gw-remote) .gw-workspace {
   display: none;
 }
-.git-wb .gw-bar [data-act="fold"] {
-  width: 36px;
+.git-wb:not(.gw-closed, .gw-reviewing) .gw-bar [data-act="fold"] {
+  flex: 1 1 36px;
+  min-width: 36px;
+  width: auto;
+}
+.git-wb .gw-bar > .gw-push {
+  display: none;
 }
 .git-wb.gw-closed .gw-bar [data-act="fold"] {
   position: absolute;
@@ -764,9 +758,6 @@
   gap: 2px;
   min-width: 0;
 }
-.git-wb .gw-sync {
-  min-width: min-content;
-}
 .git-wb .gw-actions {
   margin-left: 5px;
   padding-left: 6px;
@@ -1273,7 +1264,7 @@
 }
 .git-wb .gw-repo {
   font-weight: 550;
-  max-width: 18cqw;
+  max-width: 12cqw;
 }
 .git-wb .gw-body {
   position: relative;
@@ -1416,6 +1407,7 @@
   width: 100%;
   height: 26px;
   padding: 0 9px;
+  overflow: hidden;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1454,6 +1446,7 @@
   text-align: right;
   flex: none;
   width: 73px;
+  white-space: nowrap;
   color: var(--gw-muted);
 }
 .git-wb .gw-row .gw-labels {
@@ -1477,6 +1470,7 @@
 }
 .git-wb .gw-labels small {
   flex: none;
+  white-space: nowrap;
   color: var(--gw-muted);
 }
 .git-wb .gw-status,
@@ -1505,6 +1499,7 @@
 }
 .git-wb .gw-count {
   font-size: 11.5px;
+  white-space: nowrap;
 }
 .git-wb :is(.gw-plus, [data-status="A"]) {
   color: var(--gw-green);

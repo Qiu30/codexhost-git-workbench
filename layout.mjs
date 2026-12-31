@@ -1,7 +1,7 @@
 import Split from "split-grid";
 import { icon } from "./ui.mjs";
 
-export function setupLayout(root, find, action, prefs, save, onToggle) {
+export function setupLayout(root, find, action, prefs, save, saveViewport, onToggle) {
   const body = find(".gw-body");
   const side = find(".gw-side");
   const local = find(".gw-local");
@@ -64,7 +64,7 @@ export function setupLayout(root, find, action, prefs, save, onToggle) {
       clamp(((prefs.top ?? 56) / 100) * body.clientHeight, 77, body.clientHeight - 68) + "px 5px 1fr";
   }
   function render() {
-    root.style.height = (prefs.height ?? 358) + "px";
+    root.style.height = prefs.height + "px";
     root.classList.toggle("gw-closed", !!prefs.closed);
     root.classList.toggle("gw-max", maximized);
     action("fold").setAttribute("aria-expanded", String(!prefs.closed));
@@ -135,24 +135,51 @@ export function setupLayout(root, find, action, prefs, save, onToggle) {
     },
   });
   grip.onpointerdown = (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || grip.onpointermove) return;
     grip.setPointerCapture(e.pointerId);
+    const downAt = performance.now();
     const origin = root.offsetHeight + e.clientY;
-    grip.onpointermove = (event) => {
-      prefs.height = clamp(origin - event.clientY, 190, innerHeight * 0.8);
-      root.style.height = prefs.height + "px";
+    let moved = false;
+    const apply = (clientY) => {
+      const raw = origin - clientY;
+      const fold = raw < 120;
+      grip.classList.toggle("gw-will-fold", fold);
+      const height = clamp(raw, 190, innerHeight * 0.8);
+      root.style.height = height + "px";
+      return { fold, height };
     };
-  };
-  grip.onlostpointercapture = () => {
-    grip.onpointermove = null;
-    save();
+    grip.onpointermove = (event) => {
+      if (event.pointerId !== e.pointerId || (!moved && event.clientY === e.clientY)) return;
+      moved = true;
+      apply(event.clientY);
+    };
+    function finish(event) {
+      if (event.pointerId !== e.pointerId) return;
+      grip.onpointermove = grip.onpointerup = grip.onpointercancel = grip.onlostpointercapture = null;
+      grip.classList.remove("gw-will-fold");
+      if (!moved && (event.type !== "pointerup" || event.clientY === e.clientY)) return;
+      if (event.type !== "pointerup") {
+        root.style.height = prefs.height + "px";
+        return;
+      }
+      const { fold, height } = apply(event.clientY);
+      grip.classList.remove("gw-will-fold");
+      const flick = root.matches(".gw-mobile:not(.gw-reviewing)") &&
+        event.clientY - e.clientY >= 56 && performance.now() - downAt <= 320;
+      if (fold || flick) setClosed(true);
+      else {
+        prefs.height = height;
+        saveViewport("height");
+      }
+    }
+    grip.onpointerup = grip.onpointercancel = grip.onlostpointercapture = finish;
   };
   function setClosed(closed) {
     prefs.closed = closed;
     maximized = false;
     overlay = null;
     render();
-    save();
+    saveViewport("closed");
     onToggle(prefs.closed);
   }
   const toggle = () => setClosed(!prefs.closed);
@@ -204,6 +231,8 @@ export function setupLayout(root, find, action, prefs, save, onToggle) {
       resize();
     },
     dispose() {
+      grip.onpointermove = grip.onpointerup = grip.onpointercancel = grip.onlostpointercapture = null;
+      grip.classList.remove("gw-will-fold");
       window.removeEventListener("keydown", onKeyDown);
       observer.disconnect();
       columns.destroy();

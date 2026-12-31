@@ -16,7 +16,7 @@ export function activate(api) {
   const bottom = document.querySelector("[data-shell-bottom]");
   if (!bottom) throw new Error("当前 Web 布局没有底部区域");
   const { container: root } = api.dom.mount(bottom);
-  root.className = "git-wb";
+  root.className = "git-wb gw-closed";
   root.innerHTML = layout();
   const find = (selector) => root.querySelector(selector);
   const action = (id) => find('[data-act="' + id + '"]');
@@ -86,7 +86,8 @@ export function activate(api) {
   function save() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      api.storage.set(prefs).catch((error) => {
+      const { closed, height, ...settings } = prefs;
+      api.storage.set(settings).catch((error) => {
         if (!api.signal.aborted) console.error("[git-workbench] 保存布局失败", error);
       });
     }, 180);
@@ -496,7 +497,38 @@ export function activate(api) {
   async function init() {
     Object.assign(prefs, await api.storage.get());
     if (api.signal.aborted) return;
-    panes = setupLayout(root, find, action, prefs, save, (closed) => {
+    const isMobile = () => (root.clientWidth || innerWidth) < 600;
+    const viewportKey = () =>
+      isMobile() ? "git-workbench.viewport.mobile" : "git-workbench.viewport";
+    function readViewport(key) {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(key));
+        return parsed && typeof parsed === "object" ? parsed : null;
+      } catch (error) {
+        console.warn("[git-workbench] 读取本地工作台布局失败", error);
+        return null;
+      }
+    }
+    const isMobileInit = isMobile();
+    const viewport = readViewport(viewportKey());
+    const initial = viewport ?? (isMobileInit ? {} : prefs);
+    prefs.closed = isMobileInit || (typeof initial.closed === "boolean" ? initial.closed : false);
+    prefs.height = Number.isFinite(initial.height) && initial.height >= 190 ? initial.height : 358;
+    function saveViewport(field) {
+      const mobile = isMobile();
+      if (mobile && field === "closed") return;
+      const key = viewportKey();
+      const stored = readViewport(key) ?? {};
+      if (!mobile && (!field || field === "closed")) stored.closed = !!prefs.closed;
+      if (!field || field === "height") stored.height = prefs.height;
+      try {
+        localStorage.setItem(key, JSON.stringify(stored));
+      } catch (error) {
+        console.warn("[git-workbench] 保存本地工作台布局失败", error);
+      }
+    }
+    if (!isMobileInit && !viewport) saveViewport();
+    panes = setupLayout(root, find, action, prefs, save, saveViewport, (closed) => {
       context.setClosed(closed);
       if (closed) {
         clearTimers();
@@ -670,6 +702,9 @@ export function activate(api) {
     });
   }
   init().catch((error) => {
-    if (!api.signal.aborted) showStatus("工作台初始化失败：" + error.message);
+    if (!api.signal.aborted) {
+      root.classList.remove("gw-closed");
+      showStatus("工作台初始化失败：" + error.message);
+    }
   });
 }

@@ -38,7 +38,8 @@ export function commitLog(find, onSelect, loadMore) {
   function paint() {
     const items = virtual.getVirtualItems();
     const maxLanes = Math.max(1, ...items.map(({ index }) => list[index].graph?.width ?? 1));
-    const step = Math.max(10, Math.min(12, 90 / Math.max(1, maxLanes - 1)));
+    const gaps = Math.max(1, maxLanes - 1);
+    const step = mobile ? Math.min(12, 48 / gaps) : Math.max(10, Math.min(12, 90 / gaps));
     rows.classList.toggle("gw-dense", maxLanes > 10);
     rows.style.setProperty("--lanes", (filtered ? 0 : 16 + step * (maxLanes - 1)) + "px");
     rows.style.height = virtual.getTotalSize() + "px";
@@ -79,7 +80,7 @@ export function commitLog(find, onSelect, loadMore) {
               "</span>"
             : ""
         }
-        <time title="${date(c.time, true)} · ${c.sha}">${date(c.time)}</time>
+        <time title="${date(c.time, true)} · ${c.sha}">${date(c.time, false, mobile)}</time>
       </div>`;
       }).join("");
     }

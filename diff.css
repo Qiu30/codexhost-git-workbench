@@ -262,9 +262,12 @@
 .git-wb .gr-bar,
 .git-wb.gw-reviewing:not(.gw-closed)
   .gw-bar
-  :is(.gw-repo, .gw-head, [data-act="left"], [data-act="right"], [data-act="refresh"]),
-.git-wb.gw-reviewing:not(.gw-closed) .gw-bar > .gw-push {
+  :is(.gw-repo, .gw-head, [data-act="left"], [data-act="right"], [data-act="refresh"]) {
   display: none;
+}
+.git-wb.gw-reviewing:not(.gw-closed) .gw-bar [data-act="fold"] {
+  flex: none;
+  width: 36px;
 }
 /* Keep virtualized rows measured while the review covers the original panes. */
 .git-wb.gw-reviewing > :is(.gw-body, .gw-local) {
