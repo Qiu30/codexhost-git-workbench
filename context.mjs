@@ -13,7 +13,7 @@ function displayPath(cwd) {
   return /^[a-z]:$/i.test(joined) ? joined + "/" : joined || "/";
 }
 
-function rpcId() {
+export function rpcId() {
   if (typeof crypto?.randomUUID === "function") return crypto.randomUUID();
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -29,8 +29,9 @@ export function directoryKey(cwd) {
 }
 
 export function roomTargets(room) {
-  if (room.remote != null) return { isRemote: true, targets: [] };
+  if (room.remote != null) return { isRemote: true, targets: [], members: [] };
   const dirs = new Map();
+  const members = [];
   const defaultKey = directoryKey(room.defaultCwd);
   if (defaultKey) dirs.set(defaultKey, { cwd: room.defaultCwd, names: [] });
   let hasRemote = false;
@@ -41,6 +42,10 @@ export function roomTargets(room) {
       continue;
     }
     const key = directoryKey(member.cwd) ?? defaultKey;
+    if (member.status === "active") {
+      const { memberId, displayName, handle } = member;
+      members.push({ memberId, displayName, handle, cwdKey: key });
+    }
     if (!key || key === defaultKey) continue;
     if (!dirs.has(key)) dirs.set(key, { cwd: member.cwd, names: [] });
     const name = member.displayName || member.handle || "成员";
@@ -64,7 +69,9 @@ export function roomTargets(room) {
     const label = (isDefault ? "群默认" : names.join("、")) + " · " + name;
     return { key, cwd, label, isDefault };
   });
-  return { targets, isRemote: !targets.length && hasRemote };
+  const defaultMemberId = [room.unmentionedMemberId, room.leaderMemberId]
+    .find((id) => id && members.some((member) => member.memberId === id));
+  return { targets, isRemote: !targets.length && hasRemote, members, defaultMemberId };
 }
 
 export function resolveTarget(targets, key) {
@@ -73,8 +80,7 @@ export function resolveTarget(targets, key) {
   return { target, removed: !!key && !selected };
 }
 
-async function readRoom(roomId, signal) {
-  const method = "codexhost/groups/get";
+export async function requestHost(method, args, signal) {
   const response = await fetch("api/" + method, {
     method: "POST",
     credentials: "same-origin",
@@ -84,14 +90,13 @@ async function readRoom(roomId, signal) {
       type: "client-request",
       rpcId: rpcId(),
       method,
-      payload: { args: { roomId, limit: 1 } },
+      payload: { args },
     }),
   });
   if (!response.ok) throw new Error("HTTP " + response.status);
   const { result } = await response.json();
-  if (!result.ok) throw new Error(result.error.code);
-  if (result.value.room.roomId !== roomId) throw new Error("群聊信息不匹配");
-  return result.value.room;
+  if (!result.ok) throw new Error(result.error?.message || result.error?.code || "Host 请求失败");
+  return result.value;
 }
 
 export function setupContext(api, { closed, onChange, onRoomActivity, notify }) {
@@ -115,7 +120,8 @@ export function setupContext(api, { closed, onChange, onRoomActivity, notify }) 
   function choose(group, target) {
     if (target && !target.isDefault) selections.set(group.roomId, target.key);
     else selections.delete(group.roomId);
-    emit({ ...group, selectedKey: target?.key, cwd: target?.cwd ?? null });
+    const members = group.members.map((m) => ({ ...m, matchesCwd: m.cwdKey === target?.key }));
+    emit({ ...group, members, selectedKey: target?.key, cwd: target?.cwd ?? null });
   }
 
   const running = () => steering || !!page.querySelector(LIVE);
@@ -136,7 +142,8 @@ export function setupContext(api, { closed, onChange, onRoomActivity, notify }) 
     if (!activity && !current.loading) emptyGroup(roomId);
     let room;
     try {
-      room = await readRoom(roomId, controller.signal);
+      ({ room } = await requestHost("codexhost/groups/get", { roomId, limit: 1 }, controller.signal));
+      if (room.roomId !== roomId) throw new Error("群聊信息不匹配");
     } catch (error) {
       if (request !== sequence) return;
       console.warn("[git-workbench] 读取群聊工作区失败", roomId, error);
@@ -155,10 +162,11 @@ export function setupContext(api, { closed, onChange, onRoomActivity, notify }) 
       scheduleActivity();
       return;
     }
-    const { targets, isRemote } = roomTargets(room);
+    const group = roomTargets(room);
+    const { targets } = group;
     const { target, removed } = resolveTarget(targets, selections.get(roomId));
     const previous = current;
-    choose({ kind: "group", id: roomId, roomId, targets, isRemote, running: running() }, target);
+    choose({ kind: "group", id: roomId, roomId, ...group, running: running() }, target);
     if (removed) {
       notify(
         target?.isDefault

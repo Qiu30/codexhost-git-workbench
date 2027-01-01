@@ -1,4 +1,5 @@
 import { escape, icon, stats, syncCount } from "./ui.mjs";
+import { chooseMember, dispatchPromptToAi, mergePrompt } from "./ai-dispatch.mjs";
 
 const names = {
   switch: "切换分支",
@@ -12,6 +13,8 @@ const names = {
   revert: "反向提交",
   drop: "删除提交",
   commit: "提交更改",
+  "merge-abort": "中止合并",
+  merge: "派发合并",
 };
 const glyphs = {
   switch: "GitBranch",
@@ -32,6 +35,8 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
   const cancel = form.querySelector('[type="button"]');
   const warning = find(".gw-warning");
   const busy = find(".gw-busy");
+  const banner = find(".gw-merge-banner");
+  let dispatch;
   let repo,
     pending,
     menuRequest,
@@ -49,6 +54,15 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
 
   function render() {
     bar.hidden = !repo;
+    banner.hidden = repo?.inProgress !== "merge";
+    if (!banner.hidden) {
+      const { head, message, conflicts } = repo.mergeInfo;
+      const summary = banner.querySelector("span");
+      summary.title = summary.textContent = [head, message].filter(Boolean).join(" · ");
+      banner.querySelector("strong").textContent = "合并中 · 剩余 " + conflicts + " 个冲突";
+      action("merge-continue").disabled = !!pending || !head || !repo.branch || session()?.isRemote;
+      action("merge-abort").disabled = !!pending;
+    }
     onBusyChange?.();
     if (!repo) return;
     const { upstream, remotes, branch, head } = repo;
@@ -154,6 +168,13 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
       );
     }
     add("create", ref ? "从此分支新建…" : "新建分支…", action("create").disabled);
+    if (!ref || ref !== active()) {
+      const reason = session()?.isRemote ? "仅支持本地会话或群聊"
+        : !repo.branch ? "游离 HEAD，请先切换分支"
+        : !repo.head ? "当前分支还没有提交"
+        : repo.inProgress ? "请先完成或中止进行中的 Git 操作" : "";
+      items.push(["GitMerge", "AI 合并到当前分支…", () => openMerge(ref), { enabled: !reason, reason }]);
+    }
     if (!ref || ref === active()) {
       for (const op of ["fetch", "pull", "push"])
         add(op, op === "push" && !repo.upstream ? "发布分支…" : names[op], action(op).disabled);
@@ -169,6 +190,145 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
     }
     openMenu(x, y, items, ref?.name || repo.branch || "HEAD");
   }
+
+  async function sendMerge(target, ref, member, dirty) {
+    pending = "merge";
+    render();
+    dialog.close();
+    dispatch = new AbortController();
+    const signal = AbortSignal.any([dispatch.signal, api.signal]);
+    const result = await dispatchPromptToAi({
+      session: session(), text: mergePrompt(target, ref, dirty), targetMemberId: member?.memberId, targetMember: member, signal,
+    });
+    if (signal.aborted) return;
+    dispatch = null;
+    pending = null;
+    render();
+    if (result.mode === "sent") {
+      const name = member?.displayName || member?.handle || "AI";
+      notify("已派发给 " + name + " 执行合并" + (result.queued ? "（已排队）" : ""));
+      onComplete("merge", { source: ref?.sha ?? target.mergeInfo.head });
+    } else if (result.mode === "unawakened") {
+      notify(result.error);
+      onDialogClose();
+    } else {
+      const fallback = result.mode === "composer" ? "，已填入输入框"
+        : result.mode === "clipboard" ? "，已复制到剪贴板" : "";
+      notify("派发失败（" + result.error + "）" + fallback);
+      onDialogClose();
+    }
+  }
+
+  function openMerge(ref, resume = false) {
+    const target = repo;
+    const chat = session();
+    const valid = show(resume ? "继续合并" : "合并到当前分支", resume ? "继续 AI 合并" : "开始 AI 合并");
+    if (!ref && !resume) {
+      const current = active(target);
+      const options = target.refs.filter((r) => r.kind !== "tags" && r !== current);
+      const source = document.createElement("select");
+      source.setAttribute("aria-label", "来源分支");
+      for (const r of options)
+        source.add(new Option((r.kind === "heads" ? "本地 · " : "远程 · ") + r.name));
+      body.append(source);
+      if (!options.length) {
+        confirm.disabled = true;
+        return message("没有可合并的分支。");
+      }
+      ref = options[0];
+      source.onchange = () => {
+        ref = options[source.selectedIndex];
+        preview();
+      };
+    }
+    const members = document.createElement("select");
+    if (chat.kind === "group") {
+      const label = document.createElement("label");
+      label.textContent = "执行成员";
+      members.setAttribute("aria-label", label.textContent);
+      for (const m of chat.members.toSorted((a, b) => b.matchesCwd - a.matchesCwd)) {
+        const name = m.displayName || m.handle || m.memberId;
+        members.add(new Option(name + (m.matchesCwd ? "" : "（其他目录）"), m.memberId));
+      }
+      members.value = chooseMember(chat)?.memberId ?? "";
+      members.disabled = !chat.members.length;
+      members.onchange = () => preview();
+      label.append(members);
+      body.append(label);
+    }
+    const summary = document.createElement("p");
+    const list = document.createElement("div");
+    list.className = "gw-merge-commits";
+    body.append(summary, list);
+    if (chat.running) {
+      const hint = document.createElement("p");
+      hint.textContent = "当前 Agent 正在运行，派发后将自动排队，并在执行前重新核对分支与工作区。";
+      body.append(hint);
+    }
+    let request = 0;
+    async function preview(submit = false) {
+      const id = ++request;
+      confirm.disabled = true;
+      message("");
+      line.textContent = (ref?.name ?? target.mergeInfo.head) + " → " + target.branch;
+      try {
+        let dirty;
+        if (!resume) {
+          summary.textContent = "正在检查分支与工作区…";
+          list.replaceChildren();
+          const data = await invokeWith(target, "mergePreview", { ref: ref.name, kind: ref.kind, sha: ref.sha });
+          if (!valid() || id !== request) return;
+          summary.textContent = "";
+          if (data.blocked || data.alreadyMerged) return message(data.blocked || "当前分支已包含全部来源提交。");
+          dirty = data.dirty;
+          summary.textContent = "待合并 " + data.incomingCount + " 个提交" +
+            (data.incomingCount > 20 ? "（最近 20 条）" : "") +
+            (data.fastForward ? " · 可快进，交由 AI 执行合并与验证" : " · 当前分支独有 " + data.localCount + " 个提交");
+          list.innerHTML = data.commits.map((c) =>
+            "<div><code>" + c.sha.slice(0, 9) + "</code> " + escape(c.subject) + "</div>").join("");
+        } else {
+          summary.textContent = "保留当前进度，继续解决冲突、验证并完成本地合并提交。";
+        }
+        const member = session().members?.find((m) => m.memberId === members.value);
+        if (chat.kind === "group" && !member)
+          return message(members.disabled ? "当前群聊没有可用的本地执行成员。" : "请选择可访问当前工作目录的本地执行成员。");
+        const notes = [];
+        if (dirty && (dirty.trackedCount || dirty.untrackedCount)) {
+          const parts = [];
+          if (dirty.trackedCount)
+            parts.push((dirty.staged ? "含已暂存的 " : "") + dirty.trackedCount + " 个未提交改动");
+          if (dirty.untrackedCount) parts.push(dirty.untrackedCount + " 个未跟踪文件");
+          notes.push("工作区存在 " + parts.join("、") + "，AI 将保留这些改动，如有重叠或已暂存内容会自动先 stash 并在合并后恢复。");
+        }
+        if (member && !member.matchesCwd) notes.push("成员的工作目录不同，AI 将先核对目标仓库和访问权限。");
+        if (notes.length) message(notes.join(" "));
+        if (submit) return sendMerge(target, ref, member, dirty);
+        confirm.disabled = false;
+      } catch (error) {
+        if (valid() && id === request) {
+          summary.textContent = "";
+          message(error.message);
+        }
+      }
+    }
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      if (valid() && !confirm.disabled && !pending) preview(true);
+    };
+    preview();
+  }
+
+  action("merge-continue").onclick = () => {
+    if (session().kind === "group") openMerge(null, true);
+    else sendMerge(repo);
+  };
+  action("merge-abort").onclick = async () => {
+    const target = repo;
+    if (await confirmAction({
+      title: "中止合并", route: target.mergeInfo.head + " → " + target.branch, danger: true,
+      text: "将执行 git merge --abort，丢弃本次冲突解决进度。请确保 Agent 已停止操作仓库。", button: "中止合并",
+    })) run({ op: "merge-abort", mergeHead: target.mergeInfo.head }, target);
+  };
 
   function openDeleteBranch(ref, targetRepo = repo) {
     if (pending || !ref || ref.kind !== "heads") return;
@@ -258,7 +418,7 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
       show(names[params.op] + "失败", "", current);
       message(error);
     } else notify(result);
-    await onComplete(id && params.op);
+    await onComplete(id && params.op, { error });
     return !error;
   }
 
@@ -679,6 +839,10 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
       render();
     },
     reset(next) {
+      if (dispatch) {
+        dispatch.abort();
+        dispatch = pending = null;
+      }
       closeMenu();
       if (dialog.open) dialog.close();
       repo = next;

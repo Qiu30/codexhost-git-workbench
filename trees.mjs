@@ -103,16 +103,16 @@ function count(file) {
   return file.binary ? "二进制" : "+" + file.added + " −" + file.removed;
 }
 
-export function bindOpen(host, open) {
+export function bindOpen(host, open, singleClick = () => false) {
   function openRow(event) {
     const row = event.composedPath().find((el) => el.dataset?.gwFile !== undefined);
     if (row) open(row.dataset.gwFile);
   }
   host.addEventListener("click", (event) => {
-    if (host.closest(".gw-mobile")) openRow(event);
+    if (singleClick() || host.closest(".gw-mobile")) openRow(event);
   });
   host.ondblclick = (event) => {
-    if (!host.closest(".gw-mobile")) openRow(event);
+    if (!singleClick() && !host.closest(".gw-mobile")) openRow(event);
   };
   host.addEventListener(
     "keydown",
@@ -134,7 +134,8 @@ export function filePanel(find, action, prefs, save, open) {
   const host = find(".gw-file-tree");
   const info = find(".gw-file-info");
   const details = find(".gw-details");
-  let data, tree, selected;
+  const tabs = find(".gw-merge-tabs");
+  let data, tree, selected, list;
   const paths = new Map();
 
   function select(path) {
@@ -153,7 +154,9 @@ export function filePanel(find, action, prefs, save, open) {
   function clear(message) {
     tree?.cleanUp();
     tree = null;
-    data = null;
+    data = list = null;
+    tabs.hidden = true;
+    tabs.replaceChildren();
     paths.clear();
     host.textContent = message;
     host.scrollTop = 0;
@@ -176,7 +179,7 @@ export function filePanel(find, action, prefs, save, open) {
     action("view").setAttribute("aria-label", action("view").title);
     action("expand").disabled = flat;
     if (flat) {
-      for (const file of data.files) {
+      for (const file of list) {
         const row = document.createElement("button");
         row.className = "gw-flat";
         row.dataset.path = file.path;
@@ -204,8 +207,8 @@ export function filePanel(find, action, prefs, save, open) {
     }
     select(selected?.path);
   }
-  const showDiff = (path) => open(data.files, paths.get(path), data);
-  bindOpen(host, showDiff);
+  const showDiff = (path) => open(list, paths.get(path), data);
+  bindOpen(host, showDiff, () => list?.[0]?.scope === "remerge");
   action("diff").onclick = () => showDiff(selected.path);
   host.onclick = (e) => {
     const row = e.target.closest(".gw-flat");
@@ -249,14 +252,14 @@ export function filePanel(find, action, prefs, save, open) {
     const authorTip = commit.email ? commit.author + " <" + commit.email + ">" : commit.author;
     const committerDiff = commit.committer !== commit.author || commit.time !== commit.committed;
     details.innerHTML = `
-      ${commit.total > paths.size ? '<div class="gw-detail-note">仅展示前 3000 个文件，统计包含全部文件。</div>' : ""}
+      ${commit.total > commit.files.length ? '<div class="gw-detail-note">仅展示前 3000 个文件，统计包含全部文件。</div>' : ""}
       ${
         commit.parents.length > 1
           ? '<div class="gw-base">' +
             icon("GitMerge", 12) +
-            "<span>合并提交 · 相对第一父提交</span><code>" +
+            "<span>合并提交 · " + commit.total + " 个变更文件 · 相对第一父提交</span><code>" +
             commit.parents[0].slice(0, 9) +
-            "</code></div>"
+            '</code><span class="gw-merge-summary">正在分析冲突解决…</span></div>'
           : ""
       }
       <div class="gw-detail-msg">
@@ -291,8 +294,42 @@ export function filePanel(find, action, prefs, save, open) {
       </div>`;
   }
 
+  function showFiles(result, remerge = false) {
+    paths.clear();
+    select(null);
+    list = remerge ? result.files.map((f) => ({ ...f, scope: "remerge" })) : data.files;
+    find(".gw-total").textContent = (remerge ? "冲突解决 " : "变更文件 ") + result.total;
+    find(".gw-count").innerHTML = stats(result);
+    for (const file of list) paths.set(file.path, file);
+    if (paths.size) renderFiles();
+    else {
+      tree?.cleanUp();
+      tree = null;
+      action("expand").disabled = action("view").disabled = true;
+      host.textContent = "此提交无文件变化";
+    }
+    for (const button of tabs.children)
+      button.setAttribute("aria-pressed", String(button === (remerge ? tabs.lastChild : tabs.firstChild)));
+  }
+
   return {
     clear,
+    showMerge(result) {
+      const summary = details.querySelector(".gw-merge-summary");
+      summary.textContent = result.error ? "读取冲突解决失败：" + result.error
+        : !result.supported ? "当前 Git 或合并类型不支持冲突回看"
+        : result.total ? "含 " + result.total + " 个冲突解决文件" : "未发现额外合并差异";
+      if (!result.total) return;
+      tabs.hidden = false;
+      tabs.replaceChildren();
+      for (const remerge of [false, true]) {
+        const button = document.createElement("button");
+        button.textContent = remerge ? "冲突解决 (" + result.total + ")" : "全部改动 (" + data.total + ")";
+        button.setAttribute("aria-pressed", String(!remerge));
+        button.onclick = () => showFiles(remerge ? result : data, remerge);
+        tabs.append(button);
+      }
+    },
     redraw() {
       if (data && paths.size) renderFiles();
     },
@@ -306,11 +343,7 @@ export function filePanel(find, action, prefs, save, open) {
     render(commit, refs) {
       clear("");
       data = commit;
-      find(".gw-total").textContent = "变更文件 " + data.total;
-      find(".gw-count").innerHTML = stats(data);
-      for (const file of data.files) paths.set(file.path, file);
-      if (paths.size) renderFiles();
-      else host.textContent = "此提交无文件变化";
+      showFiles(commit);
       renderDetails(data, refs);
       details.scrollTop = 0;
     },

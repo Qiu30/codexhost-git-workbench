@@ -19,10 +19,10 @@ const pageSize = 500;
 const RENDER_LIMIT = 500;
 const UNTRACKED_AUTO_HIDE = 20;
 
-export const fileKey = (f) => (f.scope ? scopes[f.scope] + "/" + f.path : f.path);
+export const fileKey = (f) => (scopes[f.scope] ? scopes[f.scope] + "/" + f.path : f.path);
 
 export function changeTree(host, files, prefs, selected, onSelect, expanded, onExpand) {
-  const roots = files.values().next().value.scope ? Object.values(scopes) : [];
+  const roots = scopes[files.values().next().value.scope] ? Object.values(scopes) : [];
   return fileTree(host, files, prefs, { roots, selected, onSelect, expanded, onExpand, states });
 }
 

@@ -8,6 +8,15 @@
 .git-wb.gw-mobile.gw-reviewing .gr-bar :is([data-act="back"], [data-act="forward"]) {
   display: none;
 }
+.git-wb.gw-mobile .gw-merge-banner {
+  gap: 3px;
+  padding: 2px 5px;
+  flex-wrap: wrap;
+}
+.git-wb.gw-mobile .gw-merge-banner button {
+  padding-inline: 4px;
+  height: 32px;
+}
 .git-wb.gw-mobile .gw-bar {
   gap: 1px;
   padding-inline: 3px;
@@ -141,6 +150,34 @@
 }
 .git-wb.gw-mobile .gw-detail-author {
   flex-wrap: nowrap;
+}
+.git-wb .gr-bar .gr-title.gr-remerge {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container (max-width: 820px) {
+  .gd-remerge header {
+    flex-wrap: wrap;
+  }
+  .gd-remerge .gd-summary {
+    display: flex;
+    gap: 8px;
+  }
+  .gd-remerge .gd-base {
+    display: block;
+  }
+}
+@container (max-width: 360px) {
+  .git-wb .gr-bar .gr-title.gr-remerge {
+    white-space: normal;
+    word-break: keep-all;
+    font-size: 12px;
+    line-height: 1.25;
+  }
+  .gd-remerge .gd-summary {
+    width: 100%;
+  }
 }
 .git-wb.gw-mobile .gr-bar :is([data-act="previous"], [data-act="next"], .gr-index) {
   display: inline-flex;

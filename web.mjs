@@ -40,7 +40,7 @@ export function activate(api) {
     workspaceKey = "",
     debounce,
     saveTimer;
-  let fetchTimer, focusTimer, refreshing = false, queued = false;
+  let fetchTimer, focusTimer, pendingMerge, refreshing = false, queued = false;
   const lastAutoFetch = new Map();
   const cache = new Map();
   const alive = (id) => revision === id && !api.signal.aborted;
@@ -218,6 +218,26 @@ export function activate(api) {
     find(".gw-repo").textContent = repo.name;
     find(".gw-repo").title = repo.root;
     find(".gw-head").textContent = find(".gw-head").title = head;
+    if (pendingMerge) checkMerge(pendingMerge);
+  }
+
+  async function checkMerge(pending) {
+    if (repo.root !== pending.root || repo.branch !== pending.branch) {
+      pendingMerge = null;
+      return;
+    }
+    const head = repo.head;
+    if (repo.inProgress || !head || head === pending.prevHead) return;
+    try {
+      const included = await invoke("mergeIncluded", { head, source: pending.source, prevHead: pending.prevHead });
+      if (pendingMerge !== pending || repo?.head !== head || repo.inProgress || api.signal.aborted) return;
+      if (included) {
+        pendingMerge = null;
+        notify("合并已完成 · " + head.slice(0, 9));
+      }
+    } catch (error) {
+      console.warn("[git-workbench] 核实合并提交失败", head, error);
+    }
   }
 
   async function silentCheck() {
@@ -333,6 +353,7 @@ export function activate(api) {
       const next = await invoke("repository", { force: true });
       if (!alive(id)) return;
       if (!next) {
+        pendingMerge = null;
         showStatus("当前目录不在 Git 仓库中");
         syncTimers();
         return;
@@ -438,6 +459,14 @@ export function activate(api) {
       if (cache.size >= 15) cache.delete(cache.keys().next().value);
       cache.set(sha, data);
       files.render(data, repo.bySha.get(sha) ?? []);
+      if (data.parents.length > 1) {
+        try {
+          data.remerge ??= await invoke("remerge", { sha });
+          if (valid()) files.showMerge(data.remerge);
+        } catch (error) {
+          if (valid()) files.showMerge({ error: error.message });
+        }
+      }
     } catch (error) {
       if (valid()) files.clear("读取变更失败：" + error.message);
     }
@@ -476,6 +505,8 @@ export function activate(api) {
     sessionEpoch++;
     clearTimers();
     queued = false;
+    if (next?.isRemote || (!next?.loading && session?.cwd && session.cwd !== next?.cwd))
+      pendingMerge = null;
     session = next;
     root.classList.toggle("gw-remote", !!session?.isRemote);
     if (session?.isRemote) find(".gw-remote-info").append(status);
@@ -550,7 +581,10 @@ export function activate(api) {
       find,
       action,
       () => session,
-      (op) => {
+      (op, { source, error } = {}) => {
+        if (op === "merge")
+          pendingMerge = { root: repo.root, branch: repo.branch, prevHead: repo.head, source };
+        if (op === "merge-abort" && !error) pendingMerge = null;
         if (op === "fetch" && repo) lastAutoFetch.set(repo.root, Date.now());
         return silentCheck();
       },

@@ -141,7 +141,10 @@ export function setupReview(api, root, prefs, save, getRepo, panes, jumpToCommit
     sha = commit?.sha;
     files = new Map(list.map((f) => [fileKey(f), f]));
     const path = fileKey(file);
-    find(".gr-title").textContent = turn ? "AI 改动" : sha ? "提交 " + sha.slice(0, 9) : "";
+    const remerge = file.scope === "remerge";
+    find(".gr-title").textContent = turn ? "AI 改动" : sha
+      ? (remerge ? "合并冲突解决 · " : "提交 ") + sha.slice(0, 9) : "";
+    find(".gr-title").classList.toggle("gr-remerge", remerge);
     let context = api.session.getActive()?.isRemote ? "远程工作区 · 本轮对话" : "本轮对话";
     if (!turn) {
       const source = sha

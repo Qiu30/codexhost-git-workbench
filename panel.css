@@ -718,6 +718,43 @@
   min-height: 0;
   overflow: hidden;
 }
+.git-wb:is(.gw-closed, .gw-reviewing) .gw-merge-banner {
+  display: none;
+}
+.git-wb .gw-merge-banner {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  padding: 3px 10px;
+  font-size: 12px;
+  background: var(--gw-sel);
+  border-bottom: 1px solid var(--gw-line);
+}
+.git-wb .gw-merge-banner span {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--gw-muted);
+}
+.git-wb .gw-merge-banner button {
+  width: auto;
+  padding-inline: 8px;
+  color: var(--gw-brand);
+  white-space: nowrap;
+}
+.git-wb .gw-merge-banner [data-act="merge-abort"] {
+  color: var(--gw-red);
+}
+.git-wb .gw-merge-commits:not(:empty) {
+  max-height: min(25dvh, 200px);
+  overflow: auto;
+  line-height: 1.8;
+}
+.git-wb .gw-merge-commits code {
+  color: var(--gw-muted);
+}
 .git-wb .gw-notice {
   position: absolute;
   bottom: 10px;
@@ -1551,6 +1588,21 @@
   font-size: 11px;
   color: var(--gw-muted);
   background: color-mix(in srgb, var(--gw-fg) 4%, var(--gw-bg));
+}
+.git-wb .gw-merge-tabs {
+  display: flex;
+  flex: none;
+  gap: 3px;
+  padding: 2px 5px;
+  border-bottom: 1px solid var(--gw-line);
+}
+.git-wb .gw-merge-tabs button {
+  min-width: 0;
+  width: auto;
+  padding-inline: 6px;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .git-wb .gw-base {
   display: inline-flex;

@@ -2,6 +2,7 @@ import {
   FileDiff,
   i18n,
   parseDiffFromFile,
+  parsePatchFiles,
   registerCustomLanguage,
   registerCustomTheme,
 } from "@pierre/diffs";
@@ -100,7 +101,7 @@ export function mountDiff(container, api, prefs, save, jumpToCommit, getRepo, re
     return {
       diffStyle: style,
       overflow: review && prefs.wrap ? "wrap" : "scroll",
-      expandUnchanged: review && !!prefs.all,
+      expandUnchanged: review && target?.scope !== "remerge" && !!prefs.all,
     };
   }
   function layout() {
@@ -162,6 +163,8 @@ export function mountDiff(container, api, prefs, save, jumpToCommit, getRepo, re
     find("header").hidden = false;
     find(".gd-name").title = target.source ?? path;
     action("reload").hidden = !!fragments;
+    root.classList.toggle("gd-remerge", scope === "remerge");
+    if (review) action("all").hidden = action("whitespace").hidden = scope === "remerge";
     find(".gd-name span").textContent = path.slice(0, path.lastIndexOf("/") + 1);
     find(".gd-name strong").textContent = path.split("/").at(-1);
     find(".gd-stat").textContent = "";
@@ -169,7 +172,7 @@ export function mountDiff(container, api, prefs, save, jumpToCommit, getRepo, re
       ? "修改前 → 修改后"
       : scope === "commit"
         ? sha.slice(0, 9)
-        : comparisons[scope];
+        : scope === "remerge" ? "冲突现场 → " + sha.slice(0, 9) : comparisons[scope];
     positions = [];
     pos = -1;
     updatePosition();
@@ -180,12 +183,13 @@ export function mountDiff(container, api, prefs, save, jumpToCommit, getRepo, re
 
   async function load(state, previous, refresh = false) {
     const id = ++revision;
-    const { path, scope = "commit", sha, cwd, fragments } = target;
+    const { path, oldPath, scope = "commit", sha, cwd, fragments } = target;
     if (!previous) prepare(state);
     try {
       const data = fragments?.[0] ??
         (await api.backend.invoke("diff", {
           cwd, sha, scope, path, refresh,
+          ...(oldPath && { oldPath }),
           ...(previous !== undefined && { previous }),
         }));
       if (id !== revision || api.signal.aborted) return;
@@ -196,18 +200,23 @@ export function mountDiff(container, api, prefs, save, jumpToCommit, getRepo, re
       }
       target.preview = data.preview;
       if (data.notice) return message(data.notice);
-      const { oldFile, newFile, base, status } = data;
+      const { oldFile, newFile, base, status, patch } = data;
+      if (patch) find(".gd-base").textContent = data.label;
       if (!fragments && scope === "commit")
         find(".gd-base").textContent = (base?.slice(0, 9) ?? "根提交") + " → " + sha.slice(0, 9);
       const [before, after] = find(".gd-base").textContent.split(" → ");
-      versions.firstElementChild.textContent = oldFile ? before : "空文件";
-      versions.lastElementChild.textContent = newFile ? after : "已删除";
+      versions.firstElementChild.textContent = patch || oldFile ? before : "空文件";
+      versions.lastElementChild.textContent = patch || newFile ? after : "已删除";
       if (oldFile && newFile && oldFile.name !== newFile.name) {
         find(".gd-name").title = oldFile.name + " → " + newFile.name;
         find(".gd-name span").textContent =
           oldFile.name + " → " + find(".gd-name span").textContent;
+      } else if (patch && data.oldPath && data.oldPath !== path) {
+        find(".gd-name").title = data.oldPath + " → " + path;
+        find(".gd-name span").textContent =
+          data.oldPath + " → " + find(".gd-name span").textContent;
       }
-      if (!(fragments?.length > 1) && (oldFile?.contents ?? "") === (newFile?.contents ?? "")) {
+      if (!patch && !(fragments?.length > 1) && (oldFile?.contents ?? "") === (newFile?.contents ?? "")) {
         return message(
           {
             R: "仅重命名，文件内容未变",
@@ -217,16 +226,15 @@ export function mountDiff(container, api, prefs, save, jumpToCommit, getRepo, re
           }[status ?? target.status] ?? "没有文本差异",
         );
       }
-      const diffs = (fragments ?? [data])
-        .map((part) =>
-          parseDiffFromFile(part.oldFile, part.newFile, {
+      const parsed = patch
+        ? parsePatchFiles(patch).flatMap((part) => part.files)
+        : (fragments ?? [data]).map((part) => parseDiffFromFile(part.oldFile, part.newFile, {
             context: 3,
             ignoreWhitespace: review && !!prefs.whitespace,
-          }),
-        )
-        .filter((diff) => diff.hunks.length);
-      if (!diffs.length) return message("忽略行首和行尾空白后没有差异");
-      if (!fragments) blame.bind({ cwd, preview: data.preview }, state?.blame);
+          }));
+      const diffs = parsed.filter((diff) => diff.hunks.length);
+      if (!diffs.length) return message(patch ? "没有可显示的文本差异" : "忽略行首和行尾空白后没有差异");
+      if (!fragments && !patch) blame.bind({ cwd, preview: data.preview }, state?.blame);
       let added = 0,
         removed = 0;
       for (const [index, diff] of diffs.entries())
@@ -235,11 +243,11 @@ export function mountDiff(container, api, prefs, save, jumpToCommit, getRepo, re
           removed += hunk.deletionLines;
           for (const block of hunk.hunkContent)
             if (block.type === "change") {
-              positions.push(
-                block.additions
-                  ? { index, side: "addition", line: block.additionLineIndex + 1 }
-                  : { index, side: "deletion", line: block.deletionLineIndex + 1 },
-              );
+              const side = block.additions ? "addition" : "deletion";
+              // Patch indices omit skipped context. The rendered rows use original line numbers.
+              const line = block[side + "LineIndex"] + (diff.isPartial
+                ? hunk[side + "Start"] - hunk[side + "LineIndex"] : 1);
+              positions.push({ index, side, line });
             }
         }
       pos = positions.length ? Math.max(0, Math.min(state?.pos ?? 0, positions.length - 1)) : -1;
@@ -254,7 +262,7 @@ export function mountDiff(container, api, prefs, save, jumpToCommit, getRepo, re
           preferredHighlighter: "shiki-js",
           disableFileHeader: true,
           tokenizeMaxLineLength: 2000,
-          ...(!fragments && { unsafeCSS: blameCSS, onPostRender: blame.schedule }),
+          ...(!fragments && !patch && { unsafeCSS: blameCSS, onPostRender: blame.schedule }),
           ...displayOptions(),
           lineDiffType: "char",
           diffIndicators: "classic",

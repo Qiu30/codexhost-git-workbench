@@ -233,6 +233,11 @@ export function layout() {
       ${button("refresh", "RefreshCw", "刷新仓库")}${button("maximize", "Maximize2", "最大化")}
       ${button("tree-options", "Settings2", "工作台设置")}
     </header>
+    <div class="gw-merge-banner" hidden>
+      <strong></strong><span></span>
+      <button data-act="merge-continue">继续 AI 合并</button>
+      <button data-act="merge-abort">中止合并</button>
+    </div>
     <div class="gw-menu" popover="auto" role="menu"></div>
     <dialog class="gw-command" aria-labelledby="gw-command-title">
       <form>
@@ -288,6 +293,7 @@ export function layout() {
             <span class="gw-push"></span>${button("diff", "FileDiff", "查看差异 (Enter)")}${button("view", "List", "平铺文件")}
             ${button("expand", "ChevronsDownUp", "折叠目录")}${button("path", "Copy", "复制文件路径")}
           </div>
+          <div class="gw-merge-tabs" hidden></div>
           <div class="gw-tree gw-file-tree"></div>
           <div class="gw-file-info" hidden></div>
         </div>

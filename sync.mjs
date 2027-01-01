@@ -108,7 +108,7 @@ export function syncOperations(
   git,
   repository,
   inProgressState,
-  { repositoryDirs, parsePorcelainV2, invalidateRepoCache },
+  { repositoryDirs, repositorySnapshot, parsePorcelainV2, invalidateRepoCache },
 ) {
   const busy = new Set();
   const jobs = new Map();
@@ -430,27 +430,61 @@ export function syncOperations(
     });
   }
 
-  async function preview(cwd, params) {
-    const repo = await repository(cwd);
-    checkRepo(repo, params);
-    const { name, tip } = destination(repo, params);
-    const range = tip ? [repo.head, "^" + tip] : [repo.head, "--not", "--remotes=" + params.remote];
-    const [raw, total] = await Promise.all([
-      git(cwd, [
-        "log",
-        "--no-decorate",
-        "--max-count=100",
-        "-z",
-        "--format=%H%x00%s",
-        ...range,
-        "--",
-      ]),
-      git(cwd, ["rev-list", "--count", ...range, "--"]),
+  async function listSubjects(cwd, range, limit) {
+    const raw = await git(cwd, [
+      "log", "--no-decorate", "--max-count=" + limit, "-z", "--format=%H%x00%s", ...range, "--",
     ]);
     const fields = raw.split("\0");
     const commits = [];
     for (let i = 0; i + 1 < fields.length; i += 2)
       commits.push({ sha: fields[i], subject: fields[i + 1] });
+    return commits;
+  }
+
+  async function mergePreview(cwd, { ref, kind, sha, head, branch }) {
+    const { repo, status } = await repositorySnapshot(cwd);
+    checkRepo(repo, { cwd, head, branch });
+    if (!repo.branch) throw new Error("当前处于游离 HEAD，请先切换到本地分支。");
+    if (!repo.head) throw new Error("当前分支还没有提交。");
+    if (repo.inProgress) throw new Error("请先完成进行中的 " + progressNames[repo.inProgress] + " 操作。");
+    if (kind === "heads" && ref === branch) throw new Error("不能合并当前分支自身。");
+    if (!["heads", "remotes"].includes(kind) ||
+        !repo.refs.some((r) => r.kind === kind && r.name === ref && r.sha === sha))
+      throw new Error("目标分支已变化，请刷新后重试。");
+    if (status.conflicts)
+      return { blocked: "当前工作区存在未解决的冲突，请先处理后再发起合并。" };
+    const counts = await git(cwd, ["rev-list", "--left-right", "--count", head + "..." + sha, "--"]);
+    const [localCount, incomingCount] = counts.trim().split(/\s+/).map(Number);
+    if (!incomingCount) return { alreadyMerged: true };
+    const [commits, untracked] = await Promise.all([
+      listSubjects(cwd, [head + ".." + sha], 20),
+      git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]),
+    ]);
+    const untrackedCount = untracked ? untracked.split("\0").filter(Boolean).length : 0;
+    return {
+      alreadyMerged: false,
+      fastForward: !localCount,
+      incomingCount,
+      localCount,
+      commits,
+      dirty: {
+        staged: status.staged,
+        unstaged: status.unstaged,
+        trackedCount: status.changeCount,
+        untrackedCount,
+      },
+    };
+  }
+
+  async function preview(cwd, params) {
+    const repo = await repository(cwd);
+    checkRepo(repo, params);
+    const { name, tip } = destination(repo, params);
+    const range = tip ? [repo.head, "^" + tip] : [repo.head, "--not", "--remotes=" + params.remote];
+    const [commits, total] = await Promise.all([
+      listSubjects(cwd, range, 100),
+      git(cwd, ["rev-list", "--count", ...range, "--"]),
+    ]);
     return {
       name,
       tip: tip ?? null,
@@ -626,6 +660,12 @@ export function syncOperations(
 
     const repo = await repository(cwd);
     checkRepo(repo, params);
+    if (op === "merge-abort") {
+      if (repo.inProgress !== "merge" || (params.mergeHead && repo.mergeInfo.head !== params.mergeHead))
+        throw new Error("进行中的合并已改变，请刷新后重试。");
+      await run("merge", "--abort");
+      return "已中止合并，仓库已恢复到合并前状态";
+    }
     if (op === "fetch") {
       await run("fetch", "--all", "--no-recurse-submodules");
       return "已更新远程分支";
@@ -704,6 +744,7 @@ export function syncOperations(
   // Host RPC has a 10s deadline. Keep network operations alive across short status calls.
   return {
     preview,
+    mergePreview,
     commitActions,
     amendInfo,
     recentMessages,

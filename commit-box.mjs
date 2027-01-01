@@ -1,3 +1,5 @@
+import { insertIntoChatComposer } from "./ai-dispatch.mjs";
+
 const SUBJECT_LIMIT = 50;
 const HISTORY_KEY = "git-workbench.commit-history";
 
@@ -41,67 +43,6 @@ function isAiConfigured(ai) {
     parsed.hostname === "::1" ||
     parsed.hostname === "[::1]";
   return local || !!(typeof ai.apiKey === "string" && ai.apiKey.trim());
-}
-
-function groupComposerInputs(page) {
-  const excluded = ".git-wb, [data-group-queue-editor], [data-group-memory-panel]";
-  const action = page.querySelector("[data-group-composer-action]");
-  if (!action || action.closest(excluded)) return [];
-  for (let area = action.parentElement; area && area !== page; area = area.parentElement) {
-    const inputs = [...area.querySelectorAll("textarea")].filter((el) => !el.closest(excluded));
-    if (inputs.length) return inputs.length === 1 ? inputs : [];
-  }
-  return [];
-}
-
-function insertIntoChatComposer(text) {
-  const page = document.querySelector("[data-group-chat-page]");
-  const roots = page ? [page] : [document.querySelector("[data-conversation-session]"), document];
-  for (const scope of roots) {
-    if (!scope) continue;
-    const candidates = page
-      ? groupComposerInputs(page)
-      : scope.querySelectorAll('textarea:not([disabled]):not([readonly]), [contenteditable="true"]');
-    for (const el of candidates) {
-      if (
-        el.disabled ||
-        el.readOnly ||
-        el.closest(".git-wb") ||
-        el.getClientRects().length === 0 ||
-        getComputedStyle(el).visibility === "hidden"
-      )
-        continue;
-      if (el.tagName === "TEXTAREA") {
-        const next = el.value.trim() ? el.value.trimEnd() + "\n\n" + text : text;
-        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-        if (setter) setter.call(el, next);
-        else el.value = next;
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-        el.focus();
-        return true;
-      }
-      if (el.isContentEditable) {
-        el.focus();
-        const existing = el.textContent?.trim();
-        const chunk = existing ? "\n\n" + text : text;
-        const sel = window.getSelection();
-        if (sel) {
-          const range = document.createRange();
-          range.selectNodeContents(el);
-          range.collapse(false);
-          sel.removeAllRanges();
-          sel.addRange(range);
-        }
-        const ok =
-          typeof document.execCommand === "function" &&
-          document.execCommand("insertText", false, chunk);
-        if (!ok) el.textContent = existing ? el.textContent + chunk : text;
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-        return true;
-      }
-    }
-  }
-  return false;
 }
 
 export function createCommitBox({

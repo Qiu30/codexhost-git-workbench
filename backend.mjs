@@ -139,7 +139,7 @@ function parsePorcelainV2(raw) {
   let ab = null;
   let staged = false;
   let unstaged = false;
-  let conflicts = false;
+  let conflicts = 0;
   let changeCount = 0;
   for (let i = 0; i < tokens.length; i++) {
     const entry = tokens[i];
@@ -168,7 +168,7 @@ function parsePorcelainV2(raw) {
       if (kind === "2") i++;
     } else if (kind === "u") {
       changeCount++;
-      conflicts = true;
+      conflicts++;
     } else if (kind === "?") {
       changeCount++;
     }
@@ -238,7 +238,7 @@ async function gitMetaStamp(gitDir, commonDir) {
   return parts.join("\n");
 }
 
-async function buildRepository(root, status, rawRefs, names, inProgress) {
+async function buildRepository({ root, gitDir }, status, rawRefs, names, inProgress) {
   const { head, branch, upstreamName, ab } = status;
   const branchRef = branch ? "refs/heads/" + branch : "";
   const refs = [];
@@ -271,6 +271,18 @@ async function buildRepository(root, status, rawRefs, names, inProgress) {
     }
     Object.assign(upstream, { sha: tip.sha, ahead, behind });
   }
+  let mergeInfo = null;
+  if (inProgress === "merge") {
+    const [source, message] = await Promise.all(
+      ["MERGE_HEAD", "MERGE_MSG"].map((name) =>
+        readFile(join(gitDir, name), "utf8").catch((error) => {
+          if (error.code === "ENOENT") return "";
+          throw error;
+        }),
+      ),
+    );
+    mergeInfo = { head: source.trim().slice(0, 9), message: message.split(/\r?\n/, 1)[0], conflicts: status.conflicts };
+  }
   return {
     root,
     name: basename(root),
@@ -280,8 +292,9 @@ async function buildRepository(root, status, rawRefs, names, inProgress) {
     remotes: names.trim().split("\n").filter(Boolean),
     upstream,
     inProgress,
+    mergeInfo,
     refsSig: createHash("sha256")
-      .update([head, branchRef, rawRefs, names, inProgress].join("\0"))
+      .update([head, branchRef, rawRefs, names, inProgress, JSON.stringify(mergeInfo)].join("\0"))
       .digest("hex"),
   };
 }
@@ -305,8 +318,8 @@ async function loadRepository(dirs, statusPromise, preStamp) {
     inProgressState(gitDir),
   ]);
   const status = parsePorcelainV2(statusRaw);
-  const repo = await buildRepository(root, status, rawRefs, names, inProgress);
-  if (metaStamp) {
+  const repo = await buildRepository(dirs, status, rawRefs, names, inProgress);
+  if (metaStamp && !repo.mergeInfo) {
     if (repoCache.size >= 8) repoCache.delete(repoCache.keys().next().value);
     repoCache.set(root, { metaStamp, repo });
   } else {
@@ -315,16 +328,19 @@ async function loadRepository(dirs, statusPromise, preStamp) {
   return { repo, status };
 }
 
-async function repository(cwd, { force = false } = {}) {
+async function repositorySnapshot(cwd, { force = false } = {}) {
   let dirs;
   try {
     dirs = await repositoryDirs(cwd, force);
   } catch (error) {
-    if (error.stderr?.includes("not a git repository")) return null;
+    if (error.stderr?.includes("not a git repository")) return { repo: null };
     throw error;
   }
-  const { repo } = await loadRepository(dirs);
-  return repo;
+  return loadRepository(dirs);
+}
+
+async function repository(cwd, options) {
+  return (await repositorySnapshot(cwd, options)).repo;
 }
 
 async function refresh(cwd, { refsSig, countChanges = true } = {}) {
@@ -487,6 +503,70 @@ async function commit(cwd, { sha }) {
   };
   lastCommit = { cwd, detail };
   return detail;
+}
+
+const remergeArgs = ["show", "--remerge-diff", "--format=", "--no-color", "--no-ext-diff", "--no-textconv"];
+
+async function mergeIncluded(cwd, { head, source, prevHead }) {
+  if (!oidPattern.test(head) || !oidPattern.test(prevHead) ||
+      !(oidPattern.test(source) || /^[a-f0-9]{9}$/.test(source)))
+    throw new Error("提交 ID 无效");
+  // Verify a real merge commit (not reachable from prevHead or source) integrates both prevHead and source.
+  const merges = (
+    await git(cwd, ["rev-list", "--merges", "--max-count=20", head, "^" + prevHead, "^" + source, "--"])
+  )
+    .trim()
+    .split("\n")
+    .filter(Boolean);
+  for (const mergeSha of merges) {
+    if (!(await git(cwd, ["rev-list", "--max-count=1", source, prevHead, "^" + mergeSha, "--"])))
+      return true;
+  }
+  return false;
+}
+
+async function remerge(cwd, { sha }) {
+  if (typeof sha !== "string" || !oidPattern.test(sha)) throw new Error("提交 ID 无效");
+  const detail = await commit(cwd, { sha });
+  if (detail.parents.length < 2) throw new Error("请选择合并提交。");
+  // Git can only reconstruct a two-parent merge.
+  const unsupported = { supported: false, files: [], total: 0 };
+  if (detail.parents.length > 2) return unsupported;
+  let raw;
+  try {
+    raw = await git(cwd, [...remergeArgs, "--numstat", "-z", sha, "--"]);
+  } catch (error) {
+    if (/(?:unknown|unrecognized|unsupported|invalid).*remerge-diff/i.test(error.stderr))
+      return unsupported;
+    throw error;
+  }
+  const fields = raw.split("\0");
+  const files = [];
+  let added = 0, removed = 0;
+  for (let i = 0; i < fields.length - 1; i++) {
+    const [plus, minus, ...name] = fields[i].split("\t");
+    let path = name.join("\t");
+    let oldPath;
+    if (!path) {
+      // -z encodes a rename as an empty name followed by two NUL-delimited paths.
+      oldPath = fields[i + 1];
+      path = fields[i + 2];
+      i += 2;
+    }
+    const binary = plus === "-";
+    const file = {
+      path,
+      ...(oldPath ? { oldPath } : {}),
+      status: oldPath ? "R" : "M",
+      binary,
+      added: binary ? 0 : Number(plus),
+      removed: binary ? 0 : Number(minus),
+    };
+    files.push(file);
+    added += file.added;
+    removed += file.removed;
+  }
+  return { supported: true, files, total: files.length, added, removed };
 }
 
 async function changedFiles(cwd, args) {
@@ -769,9 +849,25 @@ async function annotate(root, version, lines, commits, noHistory) {
 // A later hunk expansion reuses the validated paths without retaining blobs or rescanning the repo.
 const previews = new Map();
 
-async function diff(cwd, { sha, scope, path, previous, refresh }) {
+async function diff(cwd, { sha, scope, path, oldPath: priorPath, previous, refresh }) {
   if (typeof path !== "string" || !path || path.includes("\0")) throw new Error("文件路径无效");
   const root = cwd === lastRoot ? cwd : await repositoryRoot(cwd);
+  if (scope === "remerge") {
+    if (typeof sha !== "string" || !oidPattern.test(sha)) throw new Error("提交 ID 无效");
+    const safePath = (p) => typeof p === "string" && p && !p.includes("\0") && !isAbsolute(p) && !p.split(/[\\/]/).includes("..");
+    if (!safePath(path) || (priorPath !== undefined && !safePath(priorPath))) throw new Error("文件路径无效");
+    const specs = priorPath && priorPath !== path ? [priorPath, path] : [path];
+    try {
+      const bytes = await git(root, [...remergeArgs, "--unified=3", sha, "--", ...specs], false, "buffer");
+      if (!bytes.length) return { notice: "该文件在此次合并中无冲突解决差异" };
+      if (bytes.length > maxBytes) return { notice: sizeHint };
+      const patch = textVersion(path, bytes).contents;
+      return { patch, label: "冲突现场 → " + sha.slice(0, 9), ...(priorPath ? { oldPath: priorPath } : {}) };
+    } catch (error) {
+      if (error instanceof PreviewUnavailable) return { notice: error.message };
+      throw error;
+    }
+  }
   let file, before, after;
   if (scope === "commit") {
     const detail = await commit(root, { sha });
@@ -878,6 +974,7 @@ async function blame(cwd, { preview, lines }) {
 export function activate(ctx) {
   for (const [name, method] of Object.entries({
     ...syncOperations(git, repository, inProgressState, {
+      repositorySnapshot,
       repositoryDirs,
       parsePorcelainV2,
       invalidateRepoCache,
@@ -887,6 +984,8 @@ export function activate(ctx) {
     refresh,
     history,
     commit,
+    mergeIncluded,
+    remerge,
     changeCount,
     changes,
     untracked,
