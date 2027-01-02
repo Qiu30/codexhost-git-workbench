@@ -336,7 +336,7 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
   };
 
   function openDeleteBranch(ref, targetRepo = repo) {
-    if (pending || !ref || ref.kind !== "heads") return;
+    if (pending || !targetRepo || !ref || ref.kind !== "heads" || ref.name === targetRepo.branch || ref.worktree) return;
     const valid = show("删除本地分支", "确认删除", targetRepo, true);
     line.textContent = ref.name + " · " + ref.sha.slice(0, 9);
     const p = document.createElement("p");
@@ -821,6 +821,7 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
   return {
     openCommitMenu,
     openAiConfig,
+    openDeleteBranch,
     openMenu(x, y, items, title, above) {
       if (!repo || pending) return;
       closeMenu();

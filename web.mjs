@@ -158,6 +158,22 @@ export function activate(api) {
       target.upstream?.behind ?? "",
       ...target.refs.map((r) => `${r.kind}\0${r.name}\0${r.sha}\0${r.worktree ?? ""}`),
     ].join("\n");
+  function updateDeleteBranch() {
+    const btn = action("delete-branch");
+    const busy = !!sync?.isBusy();
+    const isLocal = selected?.kind === "heads";
+    const isCurrent = isLocal && selected.name === repo?.branch;
+    const inWorktree = isLocal && !!selected.worktree;
+    btn.disabled = busy || !repo || !isLocal || isCurrent || inWorktree;
+    setTip(
+      btn,
+      busy ? "正在执行 Git 操作"
+        : !repo || !isLocal ? "删除本地分支 · 请先在左侧分支树选中本地分支"
+        : isCurrent ? "无法删除当前检出的分支 · " + selected.name
+        : inWorktree ? "无法删除：分支正在其他工作树中使用 · " + selected.name
+        : "删除本地分支 · " + selected.name,
+    );
+  }
   function updateScope() {
     const head = selected?.kind === "head";
     action("head").setAttribute("aria-pressed", String(head));
@@ -166,6 +182,7 @@ export function activate(api) {
     locate.disabled = !repo.head && !selected?.sha;
     setTip(locate, locate.disabled ? "暂无可定位的提交" : selected && !head && !selected.exclude
       ? "定位到所选分支最新提交 · " + selected.name : "定位到 HEAD 最新提交");
+    updateDeleteBranch();
     panes.updateBranchTools();
     action("all").setAttribute("aria-pressed", String(!selected));
     action("star").disabled = !selected || head || !!selected.exclude;
@@ -383,6 +400,7 @@ export function activate(api) {
     sync.reset(null);
     repo = null;
     panes.updateBranchTools();
+    updateDeleteBranch();
     action("locate-head").disabled = true;
     changes.reset(null);
     currentSha = null;
@@ -654,7 +672,10 @@ export function activate(api) {
       () => {
         if (queued) silentCheck();
       },
-      () => changes.syncBusy(),
+      () => {
+        changes.syncBusy();
+        updateDeleteBranch();
+      },
     );
     setupTurnLinks(api, prefs, (list, file) => {
       review.open(list, file, null, !!prefs.maximizeTurn);
@@ -741,6 +762,7 @@ export function activate(api) {
         filter.focus();
       }
     };
+    action("delete-branch").onclick = () => sync.openDeleteBranch(selected, repo);
     action("locate-head").onclick = () => {
       const targetSha = selected?.exclude ? repo.head : selected?.sha || repo.head;
       if (!targetSha) return;

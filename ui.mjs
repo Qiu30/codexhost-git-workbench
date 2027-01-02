@@ -284,6 +284,7 @@ export function layout() {
       ${tool("pull", "ArrowDownLeft", "Pull · 仅快进拉取", true)}
       ${tool("rail-refresh", "RefreshCw", "刷新仓库", true)}
       <span class="gw-rail-sep"></span>
+      ${tool("delete-branch", "Trash2", "删除本地分支 · 请先在左侧分支树选中本地分支", true)}
       ${tool("locate-head", "Crosshair", "定位到 HEAD 最新提交", true)}
       ${tool("expand-branches", "ChevronsUpDown", "全部展开分支", true)}
       ${tool("collapse-branches", "ChevronsDownUp", "全部折叠分支", true)}
