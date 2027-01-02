@@ -52,7 +52,7 @@
   display: none !important;
 }
 .git-wb.gw-closed
-  :is(.gw-body, .gw-local, .gw-status, .gw-grip, .gw-bar button:not([data-act="fold"])),
+  :is(.gw-main, .gw-status, .gw-grip, .gw-bar button:not([data-act="fold"])),
 .git-wb.gw-working .gw-bar :is([data-act="left"], [data-act="right"]),
 .git-wb .gw-filtered .gw-wip,
 .git-wb.gw-max .gw-grip,
@@ -791,18 +791,11 @@
 .git-wb .gw-head {
   color: var(--gw-muted);
 }
-.git-wb .gw-sync,
-.git-wb .gw-actions {
+.git-wb .gw-sync {
   display: flex;
   align-items: center;
   gap: 2px;
   min-width: 0;
-}
-.git-wb .gw-actions {
-  margin-left: 5px;
-  padding-left: 6px;
-  border-left: 1px solid var(--gw-line);
-  flex: none;
 }
 .git-wb .gw-bar [data-act="branches"] {
   min-width: 56px;
@@ -832,8 +825,7 @@
   white-space: nowrap;
   color: var(--gw-brand);
 }
-.git-wb:is(.gw-closed, .gw-reviewing) .gw-sync,
-.git-wb .gw-sync:has(.gw-busy:not([hidden])) .gw-actions {
+.git-wb:is(.gw-closed, .gw-reviewing) .gw-sync {
   display: none;
 }
 .git-wb :is(.gw-command, .gw-menu) {
@@ -1342,15 +1334,12 @@
   .git-wb .gw-workspace {
     width: 15cqw;
   }
-  .git-wb .gw-workspace:not([hidden]) ~ .gw-sync .gw-actions,
-  .git-wb .gw-actions span,
   .git-wb .gw-repo {
     display: none;
   }
 }
 @container (max-width: 720px) {
-  .git-wb .gw-workspace:not([hidden]) ~ .gw-sync :is([data-act="ahead"], [data-act="behind"], .gw-busy),
-  .git-wb .gw-actions {
+  .git-wb .gw-workspace:not([hidden]) ~ .gw-sync :is([data-act="ahead"], [data-act="behind"], .gw-busy) {
     display: none;
   }
   .git-wb .gw-sync {
@@ -1370,6 +1359,44 @@
 .git-wb .gw-repo {
   font-weight: 550;
   max-width: 12cqw;
+}
+.git-wb .gw-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.git-wb .gw-main > :is(.gw-body, .gw-local) {
+  min-width: 0;
+}
+.git-wb .gw-rail-bar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  width: 34px;
+  border-right: 1px solid var(--gw-line);
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding-block: 4px;
+  gap: 2px;
+}
+.git-wb .gw-rail-bar button {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+.git-wb .gw-rail-sep {
+  flex: none;
+  width: 20px;
+  height: 1px;
+  margin-block: 3px;
+  background: var(--gw-line);
+}
+.git-wb:is(.gw-mobile, .gw-idle, .gw-remote) .gw-rail-bar,
+.git-wb.gw-working .gw-rail-bar > :not([data-act="create"], [data-act="fetch"], [data-act="pull"], [data-act="rail-refresh"]),
+.git-wb:not(.gw-mobile) :is(.gw-bar [data-act="left"], .gw-refs [data-act="collapse"]),
+.git-wb:not(.gw-mobile, .gw-idle) .gw-bar [data-act="refresh"] {
+  display: none;
 }
 .git-wb .gw-body {
   position: relative;

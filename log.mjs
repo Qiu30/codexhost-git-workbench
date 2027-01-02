@@ -96,13 +96,13 @@ export function commitLog(find, onSelect, loadMore) {
     if (index >= 0) virtual.scrollToIndex(index, { align: "start" });
   }
 
-  function select(index, focus = false) {
+  function select(index, focus = false, align = "auto") {
     const item = list[index];
     if (!item) return;
     selected = item.commit.sha;
     if (mobile && !focus) expand(expanded === index ? -1 : index);
     else if (mobile && expanded >= 0 && expanded !== index) expand(index);
-    if (focus) virtual.scrollToIndex(index, { align: "auto" });
+    if (focus) virtual.scrollToIndex(index, { align });
     rows.querySelector('[aria-selected="true"]')?.setAttribute("aria-selected", "false");
     rows.querySelector('[data-index="' + index + '"]')?.setAttribute("aria-selected", "true");
     onSelect(selected, focus);
@@ -220,7 +220,7 @@ export function commitLog(find, onSelect, loadMore) {
     jump(sha) {
       const index = list.findIndex((item) => item.commit.sha === sha);
       if (index < 0) return false;
-      select(index, true);
+      select(index, true, "center");
       if (mobile && expanded !== index) expand(index);
       return true;
     },

@@ -26,6 +26,7 @@ import {
   ChevronRight,
   ArrowUp,
   ArrowDown,
+  ArrowDownLeft,
   CircleDashed,
   Columns2,
   Rows2,
@@ -79,6 +80,7 @@ const icons = {
   ChevronRight,
   ArrowUp,
   ArrowDown,
+  ArrowDownLeft,
   CircleDashed,
   Columns2,
   Rows2,
@@ -191,8 +193,13 @@ export function badge(ref) {
   );
 }
 
-function tool(id, name, label) {
-  return `<button type="button" data-act="${id}" data-tip="${label}" aria-label="${label}">${icon(name, 16)}</button>`;
+export function setTip(button, label) {
+  button.dataset.tip = label;
+  button.setAttribute("aria-label", label);
+}
+
+function tool(id, name, label, rail = false) {
+  return `<button type="button" data-act="${id}" data-tip="${label}"${rail ? ' data-tip-side="right"' : ""} aria-label="${label}">${icon(name, 16)}</button>`;
 }
 
 function treeTools(prefix = "") {
@@ -220,12 +227,6 @@ export function layout() {
           <button data-act="branches" title="切换分支与同步">${icon("GitBranch", 14)}<span class="gw-head"></span>${icon("ChevronDown", 12)}</button>
           <button data-act="behind" hidden></button>
           <button data-act="ahead" hidden></button>
-          <div class="gw-actions">
-            ${button("create", "GitBranchPlus", "新建并切换分支")}
-            <button data-act="fetch" title="抓取远程更新">${icon("CloudDownload")}<span>Fetch</span></button>
-            <button data-act="pull" title="仅快进拉取">${icon("ArrowDown")}<span>Pull</span></button>
-            <button data-act="push" title="预览并推送">${icon("ArrowUp")}<span>Push</span></button>
-          </div>
           <span class="gw-busy" role="status" hidden></span>
         </div>
       </div>
@@ -272,6 +273,19 @@ export function layout() {
       <button type="button" class="gw-opt-btn" data-act="ai-config">${icon("Sparkles", 14)}AI 提交消息设置…</button>
     </div>
     <div class="gw-status" role="status" hidden></div>
+    <div class="gw-main">
+    <aside class="gw-rail-bar" aria-label="Git 快捷操作">
+      ${tool("rail-left", "ChevronLeft", "收起分支列表", true)}
+      <span class="gw-rail-sep"></span>
+      ${tool("create", "GitBranchPlus", "新建并切换分支", true)}
+      ${tool("fetch", "CloudDownload", "Fetch · 抓取远程更新", true)}
+      ${tool("pull", "ArrowDownLeft", "Pull · 仅快进拉取", true)}
+      ${tool("rail-refresh", "RefreshCw", "刷新仓库", true)}
+      <span class="gw-rail-sep"></span>
+      ${tool("locate-head", "Crosshair", "定位到 HEAD 最新提交", true)}
+      ${tool("expand-branches", "ChevronsUpDown", "全部展开分支", true)}
+      ${tool("collapse-branches", "ChevronsDownUp", "全部折叠分支", true)}
+    </aside>
     <div class="gw-body">
       <section class="gw-refs">
         <div class="gw-tools">
@@ -354,6 +368,7 @@ export function layout() {
       </section>
       <div class="gw-gutter gw-local-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整文件列表宽度" title="拖动调整文件列表宽度"></div>
       <section class="gw-preview" aria-label="本地变更预览"></section>
+    </div>
     </div>
     <section class="gr-review" tabindex="-1" aria-label="Git 文件差异">
       <div class="gr-list">

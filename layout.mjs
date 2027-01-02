@@ -1,7 +1,7 @@
 import Split from "split-grid";
-import { icon } from "./ui.mjs";
+import { icon, setTip } from "./ui.mjs";
 
-export function setupLayout(root, find, action, prefs, save, saveViewport, onToggle) {
+export function setupLayout(root, find, action, prefs, save, saveViewport, getRepo, onToggle) {
   const body = find(".gw-body");
   const side = find(".gw-side");
   const local = find(".gw-local");
@@ -27,7 +27,7 @@ export function setupLayout(root, find, action, prefs, save, saveViewport, onTog
   function resizeLocal(width) {
     const max = width - 307;
     const left = Math.round(clamp(prefs.localWidth ?? Math.min(440, width * 0.34), 245, max));
-    local.style.gridTemplateColumns = width > 580 ? left + "px 7px 1fr" : "";
+    local.style.gridTemplateColumns = !root.classList.contains("gw-mobile") ? left + "px 7px 1fr" : "";
     divider.setAttribute("aria-valuemin", "245");
     divider.setAttribute("aria-valuemax", String(max));
     divider.setAttribute("aria-valuenow", String(left));
@@ -42,7 +42,8 @@ export function setupLayout(root, find, action, prefs, save, saveViewport, onTog
     const width = root.clientWidth;
     root.classList.toggle("gw-mobile", width < 600);
     root.classList.toggle("gw-compact", width < 600 && (width < 356 || root.clientHeight <= 280));
-    resizeLocal(width);
+    const available = body.clientWidth || local.clientWidth;
+    resizeLocal(available);
     resizeCommit();
     const narrow = width < 760;
     const left = width >= 970 ? !prefs.hideLeft : overlay === "left";
@@ -51,8 +52,14 @@ export function setupLayout(root, find, action, prefs, save, saveViewport, onTog
     root.classList.toggle("gw-hide-right", !right);
     action("left").setAttribute("aria-pressed", String(left));
     action("right").setAttribute("aria-pressed", String(right));
-    const l = left && width >= 970 ? clamp(prefs.left ?? 244, 156, width * 0.3) : 0;
-    const r = right && !narrow ? clamp(prefs.right ?? 332, 245, width * 0.39) : 0;
+    const toggle = action("rail-left");
+    toggle.innerHTML = icon(left ? "ChevronLeft" : "ChevronRight", 16);
+    toggle.setAttribute("aria-expanded", String(left));
+    setTip(toggle, left ? "收起分支列表" : "展开分支列表");
+    updateBranchTools();
+    const l = left && width >= 970 ? clamp(prefs.left ?? 244, 156, available * 0.3) : 0;
+    const maxRight = Math.min(available * 0.39, available - l - 350);
+    const r = right && !narrow ? clamp(prefs.right ?? 332, 245, maxRight) : 0;
     body.style.gridTemplateColumns = [
       l + "px",
       l ? "5px" : "0px",
@@ -62,6 +69,12 @@ export function setupLayout(root, find, action, prefs, save, saveViewport, onTog
     ].join(" ");
     side.style.gridTemplateRows =
       clamp(((prefs.top ?? 56) / 100) * body.clientHeight, 77, body.clientHeight - 68) + "px 5px 1fr";
+  }
+  function updateBranchTools() {
+    const searching = !!find(".gw-refs input").value.trim();
+    const disabled = root.classList.contains("gw-hide-left") || !getRepo()?.refs.length || searching;
+    action("expand-branches").disabled = action("collapse-branches").disabled = disabled;
+    action("collapse").disabled = !getRepo()?.refs.length || searching;
   }
   function render() {
     root.style.height = prefs.height + "px";
@@ -95,7 +108,7 @@ export function setupLayout(root, find, action, prefs, save, saveViewport, onTog
     columnMinSizes: { 0: 245, 2: 300 },
     onDragEnd() {
       prefs.localWidth = find(".gw-local-list").offsetWidth;
-      resizeLocal(root.clientWidth);
+      resizeLocal(local.clientWidth);
       save();
     },
   });
@@ -103,8 +116,8 @@ export function setupLayout(root, find, action, prefs, save, saveViewport, onTog
     if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
     event.preventDefault();
     const offset = event.key === "ArrowLeft" ? -20 : 20;
-    prefs.localWidth = clamp(find(".gw-local-list").offsetWidth + offset, 245, root.clientWidth - 307);
-    resizeLocal(root.clientWidth);
+    prefs.localWidth = clamp(find(".gw-local-list").offsetWidth + offset, 245, local.clientWidth - 307);
+    resizeLocal(local.clientWidth);
     save();
   };
   const commitVertical = Split({
@@ -208,6 +221,7 @@ export function setupLayout(root, find, action, prefs, save, saveViewport, onTog
       }
       resize();
     };
+  action("rail-left").onclick = action("left").onclick;
   const observer = new ResizeObserver(() => {
     if (root.clientWidth >= (overlay === "left" ? 970 : 760)) overlay = null;
     resize();
@@ -220,6 +234,7 @@ export function setupLayout(root, find, action, prefs, save, saveViewport, onTog
     get maximized() {
       return maximized;
     },
+    updateBranchTools,
     setMaximized,
     setClosed,
     show(target) {

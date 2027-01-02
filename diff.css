@@ -270,7 +270,7 @@
   width: 36px;
 }
 /* Keep virtualized rows measured while the review covers the original panes. */
-.git-wb.gw-reviewing > :is(.gw-body, .gw-local) {
+.git-wb.gw-reviewing > .gw-main {
   visibility: hidden;
 }
 .git-wb.gw-reviewing:not(.gw-closed) .gr-review {

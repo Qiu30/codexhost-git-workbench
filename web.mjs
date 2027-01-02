@@ -1,4 +1,4 @@
-import { layout, icon, escape } from "./ui.mjs";
+import { layout, icon, escape, setTip } from "./ui.mjs";
 import { setupLayout } from "./layout.mjs";
 import { setupMobile } from "./mobile.mjs";
 import { branchTree, filePanel, refPath } from "./trees.mjs";
@@ -15,18 +15,30 @@ const AUTO_FETCH_MS = 20 * 60 * 1000;
 function setupTooltips(root, signal) {
   const tip = root.querySelector(".gw-tip");
   const desktop = matchMedia("(hover: hover) and (pointer: fine)");
-  const hide = () => tip.hidePopover();
+  const observer = new MutationObserver(([change]) => position(change.target));
+  function hide() {
+    observer.disconnect();
+    tip.hidePopover();
+  }
+  function position(button) {
+    tip.textContent = button.dataset.tip;
+    tip.showPopover();
+    const rect = button.getBoundingClientRect();
+    const { width, height } = tip.getBoundingClientRect();
+    const right = button.dataset.tipSide === "right";
+    const x = right ? rect.right + 8 : rect.left + (rect.width - width) / 2;
+    const y = right ? rect.top + (rect.height - height) / 2
+      : rect.bottom + height + 12 > innerHeight ? rect.top - height - 6 : rect.bottom + 6;
+    tip.style.left = Math.max(6, Math.min(x, innerWidth - width - 6)) + "px";
+    tip.style.top = Math.max(6, Math.min(y, innerHeight - height - 6)) + "px";
+  }
   for (const button of root.querySelectorAll("[data-tip]")) {
     const show = (event) => {
       if (!desktop.matches || event.pointerType === "touch" ||
           (event.type === "focusin" && !button.matches(":focus-visible"))) return;
-      tip.textContent = button.dataset.tip;
-      tip.showPopover();
-      const rect = button.getBoundingClientRect();
-      const { width, height } = tip.getBoundingClientRect();
-      tip.style.left = Math.max(6, Math.min(rect.left + (rect.width - width) / 2, innerWidth - width - 6)) + "px";
-      tip.style.top = Math.max(6, rect.bottom + height + 12 > innerHeight
-        ? rect.top - height - 6 : rect.bottom + 6) + "px";
+      observer.disconnect();
+      observer.observe(button, { attributeFilter: ["data-tip"] });
+      position(button);
     };
     button.onpointerenter = show;
     button.addEventListener("focusin", show);
@@ -54,6 +66,7 @@ export function activate(api) {
   const status = find(".gw-status");
   const workspace = find(".gw-workspace");
   const body = find(".gw-body");
+  const main = find(".gw-main");
   const local = find(".gw-local");
   const notice = find(".gw-notice");
   const query = find(".gw-query");
@@ -105,6 +118,7 @@ export function activate(api) {
     root.classList.toggle("gw-idle", !!text && !loading);
     status.textContent = text;
     status.hidden = !text;
+    main.hidden = !!text;
     body.hidden = !!text || working;
     local.hidden = !!text || !working;
     action("history").disabled = action("changes").disabled = !!text;
@@ -148,6 +162,11 @@ export function activate(api) {
     const head = selected?.kind === "head";
     action("head").setAttribute("aria-pressed", String(head));
     action("head").disabled = !repo.head;
+    const locate = action("locate-head");
+    locate.disabled = !repo.head && !selected?.sha;
+    setTip(locate, locate.disabled ? "暂无可定位的提交" : selected && !head && !selected.exclude
+      ? "定位到所选分支最新提交 · " + selected.name : "定位到 HEAD 最新提交");
+    panes.updateBranchTools();
     action("all").setAttribute("aria-pressed", String(!selected));
     action("star").disabled = !selected || head || !!selected.exclude;
     action("star").setAttribute(
@@ -215,8 +234,9 @@ export function activate(api) {
   function resolveScope(current, target) {
     if (!current) return null;
     if (current.exclude) return rangeScope(current.kind, target);
-    if (current.kind === "head") return headScope(target);
-    return target.refs.find((ref) => ref.kind === current.kind && ref.name === current.name) ?? null;
+    if (current.kind === "head") return target.head ? headScope(target) : null;
+    return target.refs.find((ref) => ref.kind === current.kind && ref.name === current.name) ??
+      (target.head ? headScope(target) : null);
   }
 
   function clearTimers() {
@@ -353,6 +373,7 @@ export function activate(api) {
   async function inspect(keep = true) {
     review.reset();
     clearTimeout(debounce);
+    debounce = null;
     clearTimers();
     sessionEpoch++;
     queued = false;
@@ -361,6 +382,8 @@ export function activate(api) {
     const prior = repo;
     sync.reset(null);
     repo = null;
+    panes.updateBranchTools();
+    action("locate-head").disabled = true;
     changes.reset(null);
     currentSha = null;
     cache.clear();
@@ -371,7 +394,8 @@ export function activate(api) {
     find(".gw-repo").title = find(".gw-head").title = "";
     const group = session?.kind === "group";
     const canRetry = group && session.roomId && !session.loading;
-    action("refresh").disabled = !!session?.isRemote || (!session?.cwd && !canRetry);
+    action("refresh").disabled = action("rail-refresh").disabled =
+      !!session?.isRemote || (!session?.cwd && !canRetry);
     if (!session?.cwd || session.isRemote) {
       if (group && session.isRemote) showStatus("远程群聊暂不支持本地 Git 浏览");
       else if (group && session.loading) showStatus("正在读取群聊工作区…", true);
@@ -394,7 +418,7 @@ export function activate(api) {
       sync.reset(repo);
       buildBySha(repo);
       if (!keep || prior?.root !== repo.root) {
-        selected = null;
+        selected = repo.head ? headScope(repo) : null;
         filter.value = query.value = author.value = "";
         expanded = prefs.tree?.root === repo.root ? prefs.tree.paths : undefined;
       } else {
@@ -427,6 +451,7 @@ export function activate(api) {
   }
   function startLog() {
     clearTimeout(debounce);
+    debounce = null;
     revision++;
     currentSha = null;
     const filtered = updateFiltered();
@@ -541,10 +566,11 @@ export function activate(api) {
     session = next;
     root.classList.toggle("gw-remote", !!session?.isRemote);
     if (session?.isRemote) find(".gw-remote-info").append(status);
-    else body.before(status);
+    else main.before(status);
     if (prefs.closed) {
       review.reset();
       clearTimeout(debounce);
+      debounce = null;
       revision++;
       sync.reset(null);
       repo = null;
@@ -590,7 +616,7 @@ export function activate(api) {
       }
     }
     if (!isMobileInit && !viewport) saveViewport();
-    panes = setupLayout(root, find, action, prefs, save, saveViewport, (closed) => {
+    panes = setupLayout(root, find, action, prefs, save, saveViewport, () => repo, (closed) => {
       context.setClosed(closed);
       if (closed) {
         clearTimers();
@@ -678,6 +704,7 @@ export function activate(api) {
     };
     api.track(() => {
       clearTimeout(debounce);
+      debounce = null;
       clearTimeout(saveTimer);
       clearTimeout(hideNotice);
       clearTimers();
@@ -688,7 +715,7 @@ export function activate(api) {
       panes.dispose();
       log.dispose();
     });
-    action("refresh").onclick = () =>
+    action("refresh").onclick = action("rail-refresh").onclick = () =>
       session?.kind === "group" && !session.cwd ? context.refresh() : inspect();
     workspace.onchange = () => context.selectTarget(workspace.value);
     action("changes").onclick = action("wip").onclick = () => showTab(true);
@@ -714,7 +741,17 @@ export function activate(api) {
         filter.focus();
       }
     };
-    action("collapse").onclick = () => tree.setExpandedPaths([]);
+    action("locate-head").onclick = () => {
+      const targetSha = selected?.exclude ? repo.head : selected?.sha || repo.head;
+      if (!targetSha) return;
+      panes.show("log");
+      if (!debounce && log.jump(targetSha)) return;
+      query.value = author.value = "";
+      if (!selected || selected.exclude) setScope(headScope());
+      else startLog();
+    };
+    action("expand-branches").onclick = () => tree.expandAll(true);
+    action("collapse-branches").onclick = action("collapse").onclick = () => tree.expandAll(false);
     action("star").onclick = () => {
       const key = refPath(selected);
       const pins = new Set(favorites());
@@ -731,7 +768,10 @@ export function activate(api) {
       renderTree();
       updateScope();
     };
-    filter.oninput = () => tree.setSearch(filter.value.trim() || null);
+    filter.oninput = () => {
+      tree?.setSearch(filter.value.trim() || null);
+      panes.updateBranchTools();
+    };
     query.oninput = author.oninput = () => {
       clearTimeout(debounce);
       more = false;

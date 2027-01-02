@@ -44,10 +44,11 @@ export function branchTree(host, repo, selected, favorites, expanded, onSelect, 
       byPath[pin] = "gw-Star";
     }
   }
-  if (active && !expanded) {
-    const parts = refPath(active).split("/");
-    for (let i = 1; i < parts.length; i++) open.add(parts.slice(0, i).join("/") + "/");
+  function addParents(paths, path) {
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1))
+      paths.add(path.slice(0, i + 1));
   }
+  if (active && !expanded) addParents(open, refPath(active));
   const tree = new FileTree({
     ...baseOptions,
     paths: [...refs.keys()],
@@ -96,7 +97,17 @@ export function branchTree(host, repo, selected, favorites, expanded, onSelect, 
     },
   });
   tree.render({ containerWrapper: host });
-  return tree;
+  return {
+    expandAll(open) {
+      const paths = new Set();
+      if (open) for (const path of refs.keys()) addParents(paths, path);
+      tree.setExpandedPaths([...paths]);
+      onExpand(tree.getExpandedPaths());
+    },
+    setSearch: (query) => tree.setSearch(query),
+    getExpandedPaths: () => tree.getExpandedPaths(),
+    cleanUp: () => tree.cleanUp(),
+  };
 }
 
 function count(file) {

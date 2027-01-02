@@ -193,7 +193,7 @@
 .git-wb.gw-mobile .gr-bar :is([data-act="previous"], [data-act="next"], .gr-index) {
   display: inline-flex;
 }
-.git-wb.gw-mobile.gw-reviewing > :is(.gw-body, .gw-local) {
+.git-wb.gw-mobile.gw-reviewing > .gw-main {
   max-height: calc(var(--gw-underlay) - var(--gw-bar-height) - 1px);
 }
 .git-wb.gw-mobile.gw-grow-review:not(.gw-max, .gw-closed) {

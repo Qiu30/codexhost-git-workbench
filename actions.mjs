@@ -1,4 +1,4 @@
-import { escape, icon, stats, syncCount } from "./ui.mjs";
+import { escape, icon, stats, syncCount, setTip } from "./ui.mjs";
 import { chooseMember, dispatchPromptToAi, mergePrompt } from "./ai-dispatch.mjs";
 
 const names = {
@@ -21,7 +21,7 @@ const glyphs = {
   switch: "GitBranch",
   create: "GitBranchPlus",
   fetch: "CloudDownload",
-  pull: "ArrowDown",
+  pull: "ArrowDownLeft",
   push: "ArrowUp",
 };
 
@@ -53,6 +53,11 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
       ...params,
     });
 
+  function isPushDisabled() {
+    const { branch, head, remotes, upstream } = repo;
+    return !!pending || !branch || !head || !remotes.length || (!!upstream && !upstream.sha);
+  }
+
   function render() {
     bar.hidden = !repo;
     banner.hidden = repo?.inProgress !== "merge";
@@ -66,7 +71,7 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
     }
     onBusyChange?.();
     if (!repo) return;
-    const { upstream, remotes, branch, head } = repo;
+    const { upstream, remotes, head } = repo;
     for (const kind of ["ahead", "behind"]) {
       const count = upstream?.[kind];
       const b = action(kind);
@@ -79,15 +84,14 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
       b.onclick = () => filter(kind);
     }
     action("branches").disabled = !!pending;
-    action("refresh").disabled = !!pending;
+    action("refresh").disabled = action("rail-refresh").disabled = !!pending;
     action("create").disabled = !!pending || !head;
     action("fetch").disabled = !!pending || !remotes.length;
     action("pull").disabled = !!pending || !upstream?.sha;
-    action("push").disabled =
-      !!pending || !branch || !head || !remotes.length || (!!upstream && !upstream.sha);
-    action("push").querySelector("span").textContent = upstream ? "Push" : "发布分支";
-    action("pull").title = upstream ? "仅快进拉取 · " + upstream.name : "请先发布分支或设置上游";
-    action("push").title = upstream ? "预览并推送至 " + upstream.name : "发布当前分支";
+    setTip(action("create"), head ? "新建并切换分支" : "新建并切换分支 · 当前仓库尚无提交");
+    setTip(action("fetch"), remotes.length ? "Fetch · 抓取远程更新" : "Fetch · 未配置远程仓库");
+    setTip(action("pull"), upstream?.sha ? "Pull · 仅快进拉取 " + upstream.name
+      : upstream ? "Pull · 找不到上游 " + upstream.name : "Pull · 请先发布分支或设置上游");
     busy.hidden = !pending;
     busy.textContent = pending ? names[pending] + "…" : "";
   }
@@ -177,8 +181,8 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
       items.push(["GitMerge", "AI 合并到当前分支…", () => openMerge(ref), { enabled: !reason, reason }]);
     }
     if (!ref || ref === active()) {
-      for (const op of ["fetch", "pull", "push"])
-        add(op, op === "push" && !repo.upstream ? "发布分支…" : names[op], action(op).disabled);
+      for (const op of ["fetch", "pull"]) add(op, names[op], action(op).disabled);
+      add("push", repo.upstream ? names.push : "发布分支…", isPushDisabled());
     }
     if (ref?.kind === "heads") {
       const isCurrent = ref === active();
@@ -803,7 +807,7 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
     const rect = action("branches").getBoundingClientRect();
     pop(rect.left, rect.bottom + 3);
   };
-  for (const op of ["create", "fetch", "pull", "push"]) action(op).onclick = () => open(op);
+  for (const op of ["create", "fetch", "pull"]) action(op).onclick = () => open(op);
   find(".gw-ref-tree").oncontextmenu = (e) => {
     const row = e.composedPath().find((el) => el.dataset?.gwRef);
     if (!repo || !row || row.dataset.gwRef === "tags") return;
