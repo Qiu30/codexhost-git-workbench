@@ -22,7 +22,7 @@ const glyphs = {
   create: "GitBranchPlus",
   fetch: "CloudDownload",
   pull: "ArrowDownLeft",
-  push: "ArrowUp",
+  push: "ArrowUpRight",
 };
 
 export function setupSync(api, find, action, session, onComplete, notify, filter, onDialogClose, onBusyChange) {
