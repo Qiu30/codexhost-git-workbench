@@ -17,7 +17,6 @@ import {
   UserRound,
   Tag,
   Star,
-  List,
   X,
   Check,
   Layers,
@@ -71,7 +70,6 @@ const icons = {
   UserRound,
   Tag,
   Star,
-  List,
   X,
   Check,
   Layers,
@@ -193,8 +191,20 @@ export function badge(ref) {
   );
 }
 
+function tool(id, name, label) {
+  return `<button type="button" data-act="${id}" data-tip="${label}" aria-label="${label}">${icon(name, 16)}</button>`;
+}
+
+function treeTools(prefix = "") {
+  return tool(prefix + "expand-all", "ChevronsUpDown", "全部展开") +
+    tool(prefix + "collapse-all", "ChevronsDownUp", "全部折叠") +
+    tool(prefix + "view", "FolderTree", "按目录分组");
+}
+
 export function layout() {
+  const separator = '<span class="gw-tools-sep" aria-hidden="true"></span>';
   return `
+    <div class="gw-tip" popover="manual" role="tooltip"></div>
     <div class="gw-grip" title="拖动调整高度"></div>
     <header class="gw-bar" tabindex="-1">
       <div class="gw-bar-start">
@@ -290,8 +300,8 @@ export function layout() {
       <section class="gw-side">
         <div class="gw-files">
           <div class="gw-tools"><strong class="gw-total">变更文件</strong><span class="gw-count"></span>
-            <span class="gw-push"></span>${button("diff", "FileDiff", "查看差异 (Enter)")}${button("view", "List", "平铺文件")}
-            ${button("expand", "ChevronsDownUp", "折叠目录")}${button("path", "Copy", "复制文件路径")}
+            <span class="gw-push"></span>${tool("diff", "FileDiff", "查看差异 (Enter)")}${tool("path", "Copy", "复制文件路径")}
+            ${separator}${treeTools()}
           </div>
           <div class="gw-merge-tabs" hidden></div>
           <div class="gw-tree gw-file-tree"></div>
@@ -305,8 +315,12 @@ export function layout() {
       <section class="gw-local-list">
         <div class="gw-local-files">
           <div class="gw-tools">
-            <label>${icon("Search")}<input type="search" placeholder="搜索变更文件" aria-label="搜索变更文件"></label>
-            ${button("local-view", "List", "平铺文件")}${button("local-expand", "ChevronsDownUp", "折叠分组")}${button("local-refresh", "RefreshCw", "刷新变更")}
+            ${tool("local-refresh", "RefreshCw", "刷新状态")}${tool("local-rollback", "Undo2", "回滚更改…")}
+            ${separator}${treeTools("local-")}${tool("local-search-toggle", "Search", "搜索变更文件")}
+          </div>
+          <div class="gw-tools gw-local-search" hidden>
+            <label><input type="search" placeholder="搜索变更文件" aria-label="搜索变更文件"></label>
+            ${tool("local-search-close", "X", "清空并关闭搜索")}
           </div>
           <div class="gw-tree gw-local-tree" role="tree" aria-label="本地变更"></div>
           <div class="gw-local-foot" hidden>

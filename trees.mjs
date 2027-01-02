@@ -164,7 +164,7 @@ export function filePanel(find, action, prefs, save, open) {
     details.replaceChildren();
     find(".gw-total").textContent = "变更文件";
     find(".gw-count").textContent = "";
-    action("expand").disabled = action("view").disabled = true;
+    action("expand-all").disabled = action("collapse-all").disabled = action("view").disabled = true;
   }
 
   function renderFiles() {
@@ -174,10 +174,9 @@ export function filePanel(find, action, prefs, save, open) {
     host.scrollTop = 0;
     const flat = prefs.flat;
     action("view").disabled = false;
-    action("view").innerHTML = icon(flat ? "FolderTree" : "List");
-    action("view").title = flat ? "按目录显示" : "平铺文件";
-    action("view").setAttribute("aria-label", action("view").title);
-    action("expand").disabled = flat;
+    action("view").setAttribute("aria-pressed", String(!flat));
+    action("expand-all").disabled = action("collapse-all").disabled =
+      flat || !list.some((file) => file.path.includes("/"));
     if (flat) {
       for (const file of list) {
         const row = document.createElement("button");
@@ -201,9 +200,6 @@ export function filePanel(find, action, prefs, save, open) {
       }
     } else {
       tree = fileTree(host, paths, prefs, { selected: selected?.path, onSelect: select, states });
-      action("expand").innerHTML = icon("ChevronsDownUp");
-      action("expand").title = "折叠目录";
-      action("expand").setAttribute("aria-label", "折叠目录");
     }
     select(selected?.path);
   }
@@ -219,13 +215,8 @@ export function filePanel(find, action, prefs, save, open) {
     save();
     renderFiles();
   };
-  action("expand").onclick = () => {
-    const open = tree.getExpandedPaths().length === 0;
-    tree.expandAll(open);
-    action("expand").innerHTML = icon(open ? "ChevronsDownUp" : "ChevronsUpDown");
-    action("expand").title = open ? "折叠目录" : "展开目录";
-    action("expand").setAttribute("aria-label", action("expand").title);
-  };
+  action("expand-all").onclick = () => tree.expandAll(true);
+  action("collapse-all").onclick = () => tree.expandAll(false);
   function splitMessage(raw) {
     const text = (raw ?? "").replace(/\r\n/g, "\n").trimEnd();
     const cut = text.indexOf("\n");
@@ -305,7 +296,7 @@ export function filePanel(find, action, prefs, save, open) {
     else {
       tree?.cleanUp();
       tree = null;
-      action("expand").disabled = action("view").disabled = true;
+      action("expand-all").disabled = action("collapse-all").disabled = action("view").disabled = true;
       host.textContent = "此提交无文件变化";
     }
     for (const button of tabs.children)

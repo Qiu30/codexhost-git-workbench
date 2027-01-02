@@ -13,6 +13,7 @@ const names = {
   revert: "反向提交",
   drop: "删除提交",
   commit: "提交更改",
+  rollback: "回滚更改",
   "merge-abort": "中止合并",
   merge: "派发合并",
 };
@@ -792,6 +793,10 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
   cancel.onclick = () => dialog.close();
   dialog.addEventListener("close", () => {
     delete dialog.dataset.danger;
+    if (!dialog.open && body.querySelector(".gw-rollback")) {
+      body.replaceChildren();
+      form.onsubmit = null;
+    }
     onDialogClose?.();
   });
   action("branches").onclick = () => {
@@ -818,6 +823,33 @@ export function setupSync(api, find, action, session, onComplete, notify, filter
       openMenu(x, y, items, title, above);
     },
     confirmAction,
+    openRollback(mount, summary) {
+      if (!repo || pending || dialog.open) return;
+      const target = repo;
+      const valid = show("回滚更改", "回滚 0 个文件", target, true);
+      const content = document.createElement("div");
+      content.className = "gw-rollback";
+      body.append(content);
+      const selection = mount(content, confirm, valid);
+      form.onsubmit = async (event) => {
+        event.preventDefault();
+        if (!valid() || pending || confirm.disabled) return;
+        const params = selection();
+        pending = "rollback";
+        render();
+        dialog.close();
+        try {
+          const result = await invokeWith(target, "rollback", params);
+          notify("已回滚：" + summary(result));
+        } catch (error) {
+          notify("回滚失败：" + error.message);
+        } finally {
+          pending = null;
+          render();
+          await onComplete("rollback");
+        }
+      };
+    },
     async commit(params, { pushAfter = false } = {}) {
       const target = repo;
       if (!target || pending) return false;

@@ -270,7 +270,10 @@
 }
 .git-wb .gw-bar .gw-tab[aria-pressed="true"] {
   background: none;
-  border-color: currentColor;
+  color: var(--gw-fg);
+  font-weight: 650;
+  border-color: var(--gw-behind);
+  box-shadow: inset 0 -1px var(--gw-behind);
 }
 .git-wb .gw-number:not(:empty) {
   background: var(--gw-sel);
@@ -1032,6 +1035,71 @@
   margin: 0;
   accent-color: var(--gw-red);
 }
+.git-wb .gw-command:has(.gw-rollback) {
+  width: min(560px, 94vw);
+  border-radius: 14px;
+}
+.git-wb .gw-rollback {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.git-wb .gw-rb-tree {
+  overflow: auto;
+  overscroll-behavior: contain;
+  height: clamp(110px, 45dvh, 348px);
+  border: 1px solid var(--gw-line);
+  border-radius: 9px;
+  padding: 4px;
+}
+.git-wb .gw-rb-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 7px 0 min(25%, calc(var(--depth) * 15px));
+  border-radius: 5px;
+  cursor: pointer;
+}
+.git-wb .gw-rb-row:hover {
+  background: var(--gw-hover);
+}
+.git-wb .gw-rb-row:has(:disabled) {
+  color: var(--gw-muted);
+  opacity: .6;
+  cursor: default;
+}
+.git-wb .gw-rb-row > svg {
+  order: -1;
+  color: var(--gw-behind);
+}
+.git-wb .gw-rb-row > .gw-tri {
+  order: -2;
+}
+.git-wb .gw-rb-row > span:not(.gw-bars) {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.git-wb .gw-rb-row small {
+  flex: none;
+  font-size: 12px;
+  color: var(--gw-muted);
+}
+.git-wb .gw-rb-all, .git-wb .gw-rb-row:has(> svg) {
+  font-weight: 600;
+}
+.git-wb .gw-rb-tree > button {
+  color: var(--gw-behind);
+  margin-left: 20px;
+}
+.git-wb .gw-rb-summary {
+  color: var(--gw-muted);
+  font-size: 12px;
+}
+.git-wb .gw-rb-danger {
+  font-weight: 600;
+  color: light-dark(#bf2438, #ff8997);
+}
 .git-wb .gw-outgoing {
   display: grid;
   grid-template-columns: 56% 44%;
@@ -1360,6 +1428,35 @@
   gap: 3px;
   padding: 0 7px;
   border-bottom: 1px solid var(--gw-line);
+}
+.git-wb .gw-tools [data-tip] {
+  width: 27px;
+  height: 27px;
+  border-radius: 7px;
+}
+.git-wb .gw-tools [aria-pressed="true"] {
+  color: light-dark(#205ab1, #a9cbff);
+  background: light-dark(#dfecff, #284367);
+}
+.git-wb .gw-tools-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin-inline: 3px;
+  background: var(--gw-line);
+}
+.git-wb .gw-tip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 5px 10px;
+  border: 1px solid #ffffff20;
+  border-radius: 8px;
+  background: #282a30;
+  color: white;
+  box-shadow: 0 3px 10px #0003;
+  font: inherit;
+  pointer-events: none;
 }
 .git-wb .gw-tools label {
   display: flex;

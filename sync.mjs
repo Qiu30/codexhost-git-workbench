@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { lstat, realpath, unlink } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 
 const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const progressNames = {
@@ -407,6 +409,153 @@ export function syncOperations(
     });
   }
 
+  async function localStat(file) {
+    try {
+      return await lstat(file);
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    }
+  }
+
+  async function ensurePlainParents(root, path) {
+    const parts = path.split(/[\\/]/).slice(0, -1);
+    let cur = root;
+    for (const part of parts) {
+      cur = join(cur, part);
+      const stat = await localStat(cur);
+      if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return false;
+    }
+    return true;
+  }
+
+  async function rollback(cwd, { head, branch, items, deleteNew = false } = {}) {
+    return withLock(cwd, async ({ root }) => {
+      const { repo, status } = await repositorySnapshot(cwd);
+      checkRepo(repo, { cwd, head, branch });
+      if (repo.inProgress) throw new Error("请先完成或中止当前 Git 操作。");
+      if (status.conflicts) throw new Error("请先解决合并冲突。");
+      if (!Array.isArray(items) || !items.length || items.length > 5000)
+        throw new Error("文件路径列表无效。");
+      deleteNew = Boolean(deleteNew);
+      const checkPath = (path) => {
+        if (path.split(/[\\/]/).some((part) => !part || part === "." || /^\.git$/i.test(part)))
+          throw new Error("文件路径无效：" + path);
+      };
+      const itemPaths = [];
+      const oldPaths = [];
+      const expected = new Map();
+      for (const item of items) {
+        if (!item || typeof item !== "object" || !["restore", "unstage", "delete"].includes(item.action))
+          throw new Error("回滚参数无效。");
+        if (item.oldPath != null && typeof item.oldPath !== "string")
+          throw new Error("回滚参数无效。");
+        if (item.action === "delete" && !deleteNew)
+          throw new Error("未勾选删除磁盘文件，无法执行删除：" + item.path);
+        itemPaths.push(item.path);
+        if (item.oldPath) oldPaths.push(item.oldPath);
+        if (expected.has(item.path)) throw new Error("存在重复的回滚路径：" + item.path);
+        expected.set(item.path, { action: item.action, oldPath: item.oldPath ?? null });
+      }
+      validatePaths(itemPaths).forEach(checkPath);
+      if (oldPaths.length) validatePaths(oldPaths).forEach(checkPath);
+      const records = (await git(root, [
+        "-c", "status.renames=copies", "status", "--porcelain=v2", "-z", "--untracked-files=all",
+      ])).split("\0");
+      const entries = new Map();
+      const untracked = new Set();
+      for (let i = 0; i < records.length; i++) {
+        const row = records[i];
+        if (row.startsWith("? ")) {
+          untracked.add(row.slice(2));
+          continue;
+        }
+        if (!row) continue;
+        if (!/^[12] /.test(row)) throw new Error("工作区状态已改变，请刷新后重试。");
+        // v2 的固定字段之后是原始文件名，可能含空格和换行。
+        const pair = row[0] === "2";
+        const fields = row.split(" ", pair ? 9 : 8);
+        const path = row.slice(fields.join(" ").length + 1);
+        const source = pair ? records[++i] : null;
+        const [, xy, sub, headMode] = fields;
+        const oldPath = xy.includes("R") ? source : null;
+        // 复制记录的 HEAD 模式属于源文件，目标按新增处理。
+        const entry = {
+          path, oldPath, xy,
+          submodule: sub.startsWith("S"),
+          added: xy.includes("C") || headMode === "000000",
+        };
+        entries.set(path, entry);
+      }
+
+      const restore = [], unstage = [], remove = [];
+      const result = { restored: 0, unstaged: 0, deleted: 0 };
+      const base = await realpath(root);
+      for (const [name, intent] of expected) {
+        const entry = entries.get(name);
+        if (!entry && !untracked.has(name)) throw new Error("文件状态已改变，请刷新：" + name);
+        const { path, oldPath } = entry ?? { path: name, oldPath: null };
+        if (entry?.submodule) throw new Error("不支持回滚子模块：" + path);
+        const current = entry && !entry.added ? await localStat(join(root, path)) : null;
+        if (current?.isDirectory())
+          throw new Error("文件路径已被目录占用：" + path);
+        if (oldPath) {
+          if (intent.action !== "restore" || intent.oldPath !== oldPath)
+            throw new Error("文件状态已改变，请刷新后重新确认：" + path);
+          checkPath(oldPath);
+          checkPath(path);
+          if (untracked.has(oldPath) || await localStat(join(root, oldPath)))
+            throw new Error("无法回滚重命名：原路径 " + oldPath + " 已被其他本地文件占用");
+          restore.push(oldPath, path);
+          result.restored++;
+        } else if (entry && !entry.added) {
+          if (intent.action !== "restore" || intent.oldPath !== null)
+            throw new Error("文件状态已改变，请刷新后重新确认：" + path);
+          if (entry.xy[0] === "D" && current)
+            throw new Error("原路径已被其他本地文件占用：" + path);
+          restore.push(path);
+          result.restored++;
+        } else {
+          if (intent.oldPath !== null)
+            throw new Error("文件状态已改变，请刷新后重新确认：" + path);
+          const file = join(root, path);
+          const stat = deleteNew ? await localStat(file) : null;
+          const actualAction = !deleteNew
+            ? (entry ? "unstage" : null)
+            : (!stat && entry?.xy[1] === "D" ? "unstage" : "delete");
+          if (actualAction !== intent.action)
+            throw new Error("文件状态已改变，请刷新后重新确认：" + path);
+          if (entry) unstage.push(path);
+          if (actualAction === "unstage") {
+            result.unstaged++;
+            continue;
+          }
+          if (!(await ensurePlainParents(root, path)))
+            throw new Error("无法安全删除：" + path);
+          const parent = relative(base, await realpath(dirname(file)));
+          if (isAbsolute(parent) || parent.split(sep).some((part) => part === ".." || /^\.git$/i.test(part)) ||
+              !(stat?.isFile() || stat?.isSymbolicLink()))
+            throw new Error("无法安全删除：" + path);
+          remove.push(file);
+        }
+      }
+      if (!restore.length && !unstage.length && !remove.length)
+        throw new Error("仅选中了未跟踪文件，请先勾选删除磁盘上的新建/未跟踪文件。");
+      const apply = (args, list) => git(root,
+        [...args, "--pathspec-from-file=-", "--pathspec-file-nul"],
+        false, "utf8", 30000, list.join("\0") + "\0");
+      if (restore.length) await apply(["restore", "--source=HEAD", "--staged", "--worktree"], restore);
+      if (unstage.length) await apply(head
+        ? ["restore", "--source=HEAD", "--staged"]
+        : ["rm", "--cached", "-f", "-q", "--ignore-unmatch"], unstage);
+      for (const file of remove) {
+        await unlink(file);
+        result.deleted++;
+      }
+      return result;
+    });
+  }
+
   async function discard(cwd, { paths } = {}) {
     return withLock(cwd, async ({ root, gitDir }) => {
       const [statusRaw, inProgress] = await Promise.all([
@@ -751,6 +900,7 @@ export function syncOperations(
     stage,
     unstage,
     discard,
+    rollback,
     async operate(cwd, params) {
       const { commonDir: common } = await repositoryDirs(cwd);
       if (busy.has(common)) {

@@ -17,6 +17,7 @@ export const comparisons = {
 };
 const pageSize = 500;
 const RENDER_LIMIT = 500;
+const ROLLBACK_MAX = 5000;
 const UNTRACKED_AUTO_HIDE = 20;
 
 export const fileKey = (f) => (scopes[f.scope] ? scopes[f.scope] + "/" + f.path : f.path);
@@ -139,19 +140,26 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
   const wip = action("wip");
   const number = find(".gw-number");
   const viewBtn = action("local-view");
-  const expandBtn = action("local-expand");
+  const expandBtn = action("local-expand-all");
+  const collapseBtn = action("local-collapse-all");
+  const rollbackBtn = action("local-rollback");
+  const searchBar = find(".gw-local-search");
+  const searchBtn = action("local-search-toggle");
 
   const collapsed = new Set();
   const expandedGroups = new Set();
+  const selectedKeys = new Set();
   let tracked = [],
     extra = [],
     reviewList = [],
     itemsByKey = new Map(),
     groupsByKey = new Map();
-  let selected, repo, total, count, error, untrackedError, delay;
+  let selected, selectionAnchor, repo, total, count, error, untrackedError, delay;
   let revision = 0,
     scan = 0,
     skip = 0,
+    untrackedSkip = 0,
+    untrackedQuery = "",
     loading = false,
     mutating = false,
     untrackedCapped = false,
@@ -200,8 +208,8 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
       const checkState = staged && working ? "partial" : staged ? "checked" : "unchecked";
       const primary = working ?? staged;
       const pathSet = new Set([path]);
-      if (staged?.oldPath) pathSet.add(staged.oldPath);
-      if (working?.oldPath) pathSet.add(working.oldPath);
+      if (staged?.status === "R") pathSet.add(staged.oldPath);
+      if (working?.status === "R") pathSet.add(working.oldPath);
       changes.push({
         key: "change:" + path,
         group: "changes",
@@ -271,22 +279,62 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
     commitBox.update();
     const busy = mutating || !!getSync?.()?.isBusy();
     find(".gw-workspace").disabled = busy;
+    syncToolbarIcons();
     for (const tri of host.querySelectorAll(".gw-tri")) tri.disabled = busy;
   }
 
-  function select(key) {
-    const item = itemsByKey.get(key);
-    selected = item ? key : null;
-    for (const el of host.querySelectorAll('.gw-ct-file[aria-selected="true"]'))
-      el.setAttribute("aria-selected", "false");
-    if (selected) {
-      const row = host.querySelector('.gw-ct-file[data-gw-file="' + CSS.escape(selected) + '"]');
-      if (row) row.setAttribute("aria-selected", "true");
+  function syncSelectedDom() {
+    for (const el of host.querySelectorAll(".gw-ct-file"))
+      el.setAttribute("aria-selected", String(selectedKeys.has(el.dataset.gwFile)));
+  }
+
+  function select(key, { toggle = false, range = false, preserveMulti = false } = {}) {
+    if (!key || !itemsByKey.has(key)) {
+      selected = null;
+      selectionAnchor = null;
+      selectedKeys.clear();
+      syncSelectedDom();
+      if (!mobile) preview.clear();
+      return;
     }
+    if (range && selectionAnchor) {
+      const rows = [...host.querySelectorAll(".gw-ct-file")].map((el) => el.dataset.gwFile);
+      const a = rows.indexOf(selectionAnchor);
+      const b = rows.indexOf(key);
+      if (a >= 0 && b >= 0) {
+        selectedKeys.clear();
+        for (let i = Math.min(a, b); i <= Math.max(a, b); i++) selectedKeys.add(rows[i]);
+        selected = key;
+      } else {
+        selectedKeys.clear();
+        selectedKeys.add(key);
+        selected = selectionAnchor = key;
+      }
+    } else if (toggle) {
+      if (selectedKeys.has(key)) {
+        selectedKeys.delete(key);
+        if (selected === key) selected = [...selectedKeys].at(-1) ?? null;
+      } else {
+        selectedKeys.add(key);
+        selected = key;
+      }
+      selectionAnchor = key;
+    } else if (preserveMulti) {
+      for (const k of [...selectedKeys]) if (!itemsByKey.has(k)) selectedKeys.delete(k);
+      if (!selectedKeys.size) selectedKeys.add(key);
+      selected = itemsByKey.has(selected) ? selected : [...selectedKeys].at(-1) ?? key;
+    } else {
+      selectedKeys.clear();
+      selectedKeys.add(key);
+      selected = selectionAnchor = key;
+    }
+    syncSelectedDom();
     if (mobile) return;
+    const item = itemsByKey.get(selected);
     if (!item) return preview.clear();
+    const activeKey = selected;
     review.whenUncovered(() => {
-      if (!panel.hidden && !prefs.closed && selected === key) preview.show(item.file);
+      if (!panel.hidden && !prefs.closed && selected === activeKey) preview.show(item.file);
     });
   }
 
@@ -298,17 +346,15 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
   }
 
   function syncToolbarIcons() {
-    const flat = !!prefs.localFlat;
-    viewBtn.innerHTML = icon(flat ? "FolderTree" : "List");
-    viewBtn.title = flat ? "按目录显示" : "平铺文件";
-    viewBtn.setAttribute("aria-label", viewBtn.title);
-
-    const hasDir = groupsByKey.size > 0;
-    expandBtn.disabled = !hasDir;
-    const allCollapsed = hasDir && [...groupsByKey.keys()].every((k) => collapsed.has(k));
-    expandBtn.innerHTML = icon(allCollapsed ? "ChevronsUpDown" : "ChevronsDownUp");
-    expandBtn.title = allCollapsed ? "展开分组" : "折叠分组";
-    expandBtn.setAttribute("aria-label", expandBtn.title);
+    viewBtn.setAttribute("aria-pressed", String(!prefs.localFlat));
+    searchBtn.setAttribute("aria-pressed", String(!searchBar.hidden || !!search.value));
+    const keys = prefs.localFlat || search.value.trim() ? [] : [...groupsByKey.keys()];
+    expandBtn.disabled = !keys.some((key) => collapsed.has(key));
+    collapseBtn.disabled = !keys.some((key) => !collapsed.has(key));
+    const busy = mutating || !!getSync?.()?.isBusy();
+    action("local-refresh").disabled = busy || loading;
+    rollbackBtn.disabled = busy || loading || !!repo?.inProgress || !!error ||
+      tracked.some((f) => f.scope === "conflict") || !(tracked.length || total || untrackedCapped);
   }
 
   function renderFileRow(item, depth, showDirHint, disabled) {
@@ -332,7 +378,7 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
       '" data-status="' +
       item.status +
       '" aria-selected="' +
-      String(selected === item.key) +
+      String(selectedKeys.has(item.key)) +
       '" style="--depth:' +
       depth +
       '">' +
@@ -517,8 +563,9 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
     ].join("\n");
 
     if (!force && sig === lastSignature) {
+      syncToolbarIcons();
       for (const tri of host.querySelectorAll(".gw-tri")) tri.disabled = busy;
-      if (refreshPreview && selected) select(selected);
+      if (refreshPreview && selected) select(selected, { preserveMulti: true });
       return;
     }
     lastSignature = sig;
@@ -542,8 +589,16 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
       return;
     }
 
-    if (!allItems.length) selected = null;
-    else if (!itemsByKey.has(selected)) selected = allItems[0].key;
+    for (const k of [...selectedKeys]) if (!itemsByKey.has(k)) selectedKeys.delete(k);
+    if (!allItems.length) {
+      selected = selectionAnchor = null;
+      selectedKeys.clear();
+    } else if (!selectedKeys.size) {
+      selected = selectionAnchor = allItems[0].key;
+      selectedKeys.add(selected);
+    } else if (!itemsByKey.has(selected)) {
+      selected = [...selectedKeys].at(-1);
+    }
     const searching = !!needle;
     host.innerHTML =
       renderSection("conflict", "合并冲突", conflicts, conflicts.length, busy, searching) +
@@ -553,17 +608,18 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
         : renderSection("untracked", "未跟踪", untracked, total, busy, searching));
     if (scrollTop && !searching) host.scrollTop = scrollTop;
     syncToolbarIcons();
-    select(selected);
+    select(selected, { preserveMulti: true });
   }
 
   async function scanUntracked(silent = false) {
     const id = ++scan;
     const query = search.value.trim();
-    const usePeek = !untrackedRevealed && !query && !skip;
+    const pageSkip = skip;
+    const usePeek = !untrackedRevealed && !query && !pageSkip;
     try {
       const result = await invoke(
         "untracked",
-        usePeek ? { peek: UNTRACKED_AUTO_HIDE } : { limit: pageSize, skip, query },
+        usePeek ? { peek: UNTRACKED_AUTO_HIDE } : { limit: pageSize, skip: pageSkip, query },
       );
       if (id !== scan) return;
       untrackedError = null;
@@ -572,22 +628,28 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
         total = null;
         count = null;
         extra = [];
+        untrackedQuery = "";
+        untrackedSkip = 0;
       } else {
         untrackedCapped = false;
         total = result.total;
         count = result.count;
         if (!query && total <= UNTRACKED_AUTO_HIDE) untrackedRevealed = false;
-        if (skip && skip >= count) {
+        if (pageSkip && pageSkip >= count) {
           skip = 0;
           return scanUntracked(silent);
         }
         extra = result.paths.map((path) => ({ path, status: "?", scope: "untracked" }));
+        untrackedQuery = query;
+        untrackedSkip = pageSkip;
       }
     } catch (e) {
       if (id !== scan) return;
       untrackedError = e.message;
       untrackedCapped = false;
       extra = [];
+      untrackedQuery = "";
+      untrackedSkip = 0;
       if (!silent) notify("未跟踪文件读取失败：" + e.message);
     }
     if (!loading) update();
@@ -608,6 +670,7 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
       return;
     }
     loading = true;
+    syncToolbarIcons();
     const untracked = scanUntracked(silent);
     try {
       const rows = await invoke("changes");
@@ -669,6 +732,174 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
     if (ok) await mutate("discard", { paths }, "已丢弃工作区更改");
   }
 
+  function rollbackSummary({ restored, unstaged, deleted }) {
+    return [restored && "恢复 " + restored + " 个", unstaged && "取消暂存 " + unstaged + " 个",
+      deleted && "删除 " + deleted + " 个"].filter(Boolean).join(" · ");
+  }
+
+  function openRollback(targets = []) {
+    if (rollbackBtn.disabled) return;
+    const rendered = new Set([...host.querySelectorAll("[data-gw-file]")].map((el) => el.dataset.gwFile));
+    const preselect = new Set(targets.filter((item) => rendered.has(item.key)).map((item) => item.key));
+    const { changes, untracked } = buildUnified("");
+    // 搜索结果可能在未筛选列表的 500 条之外，优先展示右键选中的项目。
+    changes.sort((a, b) => Number(preselect.has(b.key)) - Number(preselect.has(a.key)));
+    const isNew = (item) =>
+      ["A", "C"].includes(item.stagedFile?.status) || (!item.stagedFile && item.workingFile?.status === "A");
+    const renameOf = (item) => (item.stagedFile?.status === "R" ? item.stagedFile : null);
+    for (const item of changes) item.checkState = preselect.has(item.key) ? "checked" : "unchecked";
+    let showAll = expandedGroups.has("changes");
+    const partialUntracked = !!(untrackedQuery || untrackedSkip);
+    let more = untrackedCapped || (total ?? 0) > untracked.length;
+    let fetching = false;
+    let offset = partialUntracked ? 0 : untracked.length;
+
+    getSync().openRollback((content, confirm, valid) => {
+      content.innerHTML = `
+        <div class="gw-rb-all"></div>
+        <div class="gw-rb-tree"></div>
+        <label class="gw-command-check"><input type="checkbox">同时删除磁盘上的新建/未跟踪文件</label>
+        <div class="gw-rb-summary" aria-live="polite"></div>`;
+      const all = content.querySelector(".gw-rb-all");
+      const tree = content.querySelector(".gw-rb-tree");
+      const removeLabel = content.querySelector(".gw-command-check");
+      const remove = removeLabel.querySelector("input");
+      const summary = content.querySelector(".gw-rb-summary");
+      let rows, planned;
+      const pendingUntracked = new Set(
+        targets.filter((item) => item.status === "?" && preselect.has(item.key)).map((item) => item.key),
+      );
+
+      function planItem(item) {
+        if (item.status === "?") return { path: item.path, action: "delete", oldPath: null };
+        if (isNew(item)) {
+          const action = remove.checked && item.workingFile?.status !== "D" ? "delete" : "unstage";
+          return { path: item.path, action, oldPath: null };
+        }
+        return { path: item.path, action: "restore", oldPath: renameOf(item)?.oldPath ?? null };
+      }
+
+      function draw() {
+        rows = [];
+        const visible = showAll ? changes : changes.slice(0, RENDER_LIMIT);
+        const available = remove.checked ? visible.concat(untracked) : visible;
+        const chosen = available.filter((item) => item.checkState === "checked");
+        planned = chosen.map(planItem);
+        function row(items, label, depth, disabled, suffix = "") {
+          const id = rows.push(items) - 1;
+          const state = items.length ? combineState(items) : "unchecked";
+          return `<div class="gw-rb-row" data-row="${id}" style="--depth:${depth}">
+            ${triCheckboxHtml(state, label, disabled || !items.length)}
+            <span title="${escape(label)}">${escape(label)}</span>${suffix}</div>`;
+        }
+        function children(dir, depth, disabled) {
+          let html = "";
+          for (const child of dir.subdirs) {
+            html += row(child.allItems, child.name, depth, disabled, icon("Folder", 14));
+            html += children(child, depth + 1, disabled);
+          }
+          for (const item of dir.files) {
+            const staged = item.stagedFile;
+            const rename = renameOf(item);
+            const label = rename ? rename.oldPath + " → " + item.path : item.path.split("/").at(-1);
+            const status = rename ? "重命名" : staged?.status === "C" ? "复制" :
+              isNew(item) ? "新增" : item.status === "D" ? "删除" :
+              item.status === "?" ? "" : staged ? item.workingFile ? "部分暂存" : "已暂存" : "修改";
+            html += row([item], label, depth, disabled,
+              '<small>' + status + '</small>' + diffBarsHtml(item));
+          }
+          return html;
+        }
+        const limited = visible.length < changes.length || more;
+        all.innerHTML = row(available, "全选当前可见项", 0, false,
+          "<small>已选 " + chosen.length + (limited ? " / " + available.length + " 个可选" : " 个") + "</small>");
+        const scroll = tree.scrollTop;
+        tree.innerHTML = row(visible, "更改 (" + visible.length + ")", 0, false) +
+          children(buildDirTree(visible, prefs.compact !== false), 1, false) +
+          (changes.length > visible.length
+            ? `<button type="button" data-more>全选仅含前 ${RENDER_LIMIT} 项 · 展开全部 ${changes.length} 项</button>` : "") +
+          row(untracked, "未跟踪 (" + untracked.length + ")", 0, !remove.checked) +
+          (more ? '<button type="button" data-load' + (fetching ? ' disabled>加载中…' : '>加载未跟踪文件') + '</button>' : "") +
+          children(buildDirTree(untracked, prefs.compact !== false), 1, !remove.checked);
+        tree.scrollTop = scroll;
+        const hasNewOrUntracked = changes.some(isNew) || untracked.length > 0 || more;
+        removeLabel.hidden = !hasNewOrUntracked;
+        if (!hasNewOrUntracked && remove.checked) remove.checked = false;
+        const overLimit = planned.length > ROLLBACK_MAX;
+        let restored = 0, unstaged = 0, deleted = 0;
+        for (const item of planned) {
+          if (item.action === "restore") restored++;
+          else if (item.action === "unstage") unstaged++;
+          else deleted++;
+        }
+        summary.classList.toggle("gw-rb-danger", overLimit || deleted > 0);
+        summary.textContent = overLimit
+          ? "最多一次回滚 " + ROLLBACK_MAX.toLocaleString() + " 个文件，当前已选 " +
+            planned.length.toLocaleString() + " 个，请缩小选择范围。"
+          : planned.length
+            ? rollbackSummary({ restored, deleted, unstaged }) +
+              (deleted ? "。将删除磁盘文件，操作不可撤销。" : restored ? "。将覆盖本地修改，操作不可撤销。" : "（不删磁盘文件）。")
+            : "请选择要回滚的文件" + (!remove.checked && pendingUntracked.size ? "，删除未跟踪文件需先勾选上方开关" : "");
+        confirm.textContent = "回滚 " + planned.length + " 个文件";
+        confirm.disabled = !planned.length || overLimit;
+      }
+
+      remove.onchange = () => {
+        if (!remove.checked) {
+          for (const item of untracked) item.checkState = "unchecked";
+        } else if (pendingUntracked.size) {
+          for (const item of untracked) {
+            if (pendingUntracked.has(item.key)) item.checkState = "checked";
+          }
+          pendingUntracked.clear();
+        }
+        draw();
+      };
+      content.onclick = async (event) => {
+        const row = event.target.closest("[data-row]");
+        if (row) {
+          const box = row.querySelector(".gw-tri");
+          if (box.disabled) return;
+          const state = box.dataset.state === "checked" ? "unchecked" : "checked";
+          for (const item of rows[row.dataset.row]) item.checkState = state;
+          draw();
+          content.querySelector('[data-row="' + row.dataset.row + '"] button').focus({ preventScroll: true });
+        } else if (event.target.hasAttribute("data-more")) {
+          showAll = true;
+          draw();
+        } else if (event.target.hasAttribute("data-load")) {
+          fetching = true;
+          draw();
+          try {
+            const page = await invoke("untracked", { limit: pageSize, skip: offset });
+            if (!valid()) return;
+            const known = new Set(untracked.map((item) => item.path));
+            for (const path of page.paths) {
+              if (!known.has(path)) untracked.push({ path, status: "?", checkState: "unchecked" });
+            }
+            offset += page.paths.length;
+            more = offset < page.total;
+            fetching = false;
+            draw();
+          } catch (error) {
+            if (!valid()) return;
+            fetching = false;
+            draw();
+            tree.querySelector("[data-load]").textContent = "加载失败，点击重试：" + error.message;
+          }
+        }
+      };
+      draw();
+      (pendingUntracked.size ? remove : all.querySelector("button:enabled") ?? remove).focus();
+      return () => ({ items: planned, deleteNew: remove.checked });
+    }, rollbackSummary);
+  }
+
+  rollbackBtn.onclick = () => {
+    const picked = [...selectedKeys].map((k) => itemsByKey.get(k)).filter(Boolean);
+    openRollback(picked);
+  };
+
   host.onclick = (event) => {
     if (event.target.closest("[data-gw-reveal-untracked]")) {
       const btn = host.querySelector(".gw-ct-untracked-hidden .gw-ct-action");
@@ -714,8 +945,11 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
     }
     const fileRow = event.target.closest(".gw-ct-file");
     if (fileRow) {
-      select(fileRow.dataset.gwFile);
-      if (mobile) show(fileRow.dataset.gwFile);
+      const key = fileRow.dataset.gwFile;
+      if (!mobile && (event.ctrlKey || event.metaKey)) select(key, { toggle: true });
+      else if (!mobile && event.shiftKey) select(key, { range: true });
+      else select(key);
+      if (mobile) show(key);
       return;
     }
     const groupRow = event.target.closest("[data-gw-group]");
@@ -742,7 +976,7 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
       const next =
         rows[Math.max(0, Math.min(rows.length - 1, (i < 0 ? 0 : i) + (event.key === "ArrowDown" ? 1 : -1)))];
       next.focus();
-      if (next.dataset.gwFile) select(next.dataset.gwFile);
+      if (next.dataset.gwFile) select(next.dataset.gwFile, { range: !mobile && event.shiftKey });
       return;
     }
     if ((event.key === "Enter" || event.key === " ") && cur?.dataset.gwRevealUntracked) {
@@ -766,6 +1000,11 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
   host.oncontextmenu = (event) => {
     if (!repo || mutating || getSync?.()?.isBusy()) return;
     const sync = getSync?.();
+    if (event.target.closest(".gw-ct-untracked-hidden") && !rollbackBtn.disabled) {
+      event.preventDefault();
+      sync.openMenu(event.clientX, event.clientY, [["Undo2", "回滚更改…", () => openRollback(), null, true]]);
+      return;
+    }
     const fileRow = event.target.closest(".gw-ct-file");
     const groupRow = event.target.closest("[data-gw-group]");
     let targetItems,
@@ -773,11 +1012,20 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
       groupKey,
       singleItem = null;
     if (fileRow) {
-      singleItem = itemsByKey.get(fileRow.dataset.gwFile);
-      if (!singleItem) return;
-      targetItems = [singleItem];
-      label = singleItem.path;
-      groupKey = singleItem.group;
+      const key = fileRow.dataset.gwFile;
+      const clicked = itemsByKey.get(key);
+      if (!clicked) return;
+      if (selectedKeys.size > 1 && selectedKeys.has(key)) {
+        targetItems = [...selectedKeys].map((k) => itemsByKey.get(k)).filter(Boolean);
+        label = targetItems.length + " 个文件";
+        const groups = new Set(targetItems.map((i) => i.group));
+        groupKey = groups.size === 1 ? targetItems[0].group : "mixed";
+      } else {
+        singleItem = clicked;
+        targetItems = [clicked];
+        label = clicked.path;
+        groupKey = clicked.group;
+      }
     } else if (groupRow) {
       const grp = groupsByKey.get(groupRow.dataset.gwGroup);
       if (!grp || !grp.items.length) return;
@@ -804,22 +1052,44 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
       if (hasStaged) items.push(["Minus", "取消暂存", () => toggleItems(targetItems, false)]);
       if (singleItem?.stagedFile && singleItem?.workingFile) {
         items.push(["FileDiff", "查看已暂存差异", () => preview.show(singleItem.stagedFile)]);
-      }
-      if (targetItems.some((i) => i.workingFile)) {
         items.push(null);
         items.push([
           "RotateCcw",
-          "丢弃未暂存更改…",
+          "仅丢弃未暂存更改…",
           () => confirmDiscard(targetItems, label),
           null,
           true,
         ]);
       }
     }
+    if (!rollbackBtn.disabled) {
+      if (!(singleItem?.stagedFile && singleItem?.workingFile)) items.push(null);
+      items.push(["Undo2", "回滚更改…", () => openRollback(targetItems), null, true]);
+    }
     if (items.length) sync.openMenu(event.clientX, event.clientY, items);
   };
 
+  function closeSearch() {
+    search.value = "";
+    searchBar.hidden = true;
+    search.oninput();
+    searchBtn.focus();
+  }
+  searchBtn.onclick = () => {
+    searchBar.hidden = !searchBar.hidden;
+    if (!searchBar.hidden) search.focus();
+    syncToolbarIcons();
+  };
+  action("local-search-close").onclick = closeSearch;
+  search.onkeydown = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSearch();
+    }
+  };
   search.oninput = () => {
+    syncToolbarIcons();
     clearTimeout(delay);
     skip = 0;
     delay = setTimeout(() => {
@@ -844,11 +1114,11 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
     update(true);
   };
   expandBtn.onclick = () => {
-    const keys = [...groupsByKey.keys()];
-    if (!keys.length) return;
-    const allCollapsed = keys.every((k) => collapsed.has(k));
     collapsed.clear();
-    if (!allCollapsed) for (const k of keys) collapsed.add(k);
+    update(true);
+  };
+  collapseBtn.onclick = () => {
+    for (const key of groupsByKey.keys()) collapsed.add(key);
     update(true);
   };
 
@@ -883,9 +1153,13 @@ export function localChanges(find, action, invoke, review, notify, preview, pref
       loading = false;
       changed = 0;
       lastSignature = "";
-      selected = error = untrackedError = total = count = undefined;
+      selected = selectionAnchor = error = untrackedError = total = count = undefined;
+      selectedKeys.clear();
       number.textContent = search.value = "";
+      searchBar.hidden = true;
       skip = 0;
+      untrackedSkip = 0;
+      untrackedQuery = "";
       tracked = [];
       extra = [];
       reviewList = [];

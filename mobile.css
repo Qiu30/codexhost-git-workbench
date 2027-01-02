@@ -141,6 +141,17 @@
 .git-wb.gw-mobile .gw-file-info {
   display: none;
 }
+.git-wb.gw-mobile .gw-command:has(.gw-rollback) {
+  padding: 14px;
+  max-height: 94dvh;
+}
+.git-wb.gw-mobile .gw-rb-row {
+  min-height: 35px;
+}
+.git-wb.gw-mobile .gw-local-files [data-tip] {
+  width: 32px;
+  height: 32px;
+}
 .git-wb.gw-mobile .gw-files .gw-tools {
   gap: 2px;
   padding-inline: 4px;

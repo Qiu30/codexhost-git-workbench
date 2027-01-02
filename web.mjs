@@ -12,12 +12,43 @@ import { setupContext } from "./context.mjs";
 
 const AUTO_FETCH_MS = 20 * 60 * 1000;
 
+function setupTooltips(root, signal) {
+  const tip = root.querySelector(".gw-tip");
+  const desktop = matchMedia("(hover: hover) and (pointer: fine)");
+  const hide = () => tip.hidePopover();
+  for (const button of root.querySelectorAll("[data-tip]")) {
+    const show = (event) => {
+      if (!desktop.matches || event.pointerType === "touch" ||
+          (event.type === "focusin" && !button.matches(":focus-visible"))) return;
+      tip.textContent = button.dataset.tip;
+      tip.showPopover();
+      const rect = button.getBoundingClientRect();
+      const { width, height } = tip.getBoundingClientRect();
+      tip.style.left = Math.max(6, Math.min(rect.left + (rect.width - width) / 2, innerWidth - width - 6)) + "px";
+      tip.style.top = Math.max(6, rect.bottom + height + 12 > innerHeight
+        ? rect.top - height - 6 : rect.bottom + 6) + "px";
+    };
+    button.onpointerenter = show;
+    button.addEventListener("focusin", show);
+    button.onpointerleave = hide;
+    button.addEventListener("focusout", hide);
+  }
+  root.addEventListener("pointerdown", hide, true);
+  root.addEventListener("scroll", hide, true);
+  window.addEventListener("scroll", hide, { capture: true, signal });
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") hide();
+  }, { signal });
+  for (const dialog of root.querySelectorAll("dialog")) dialog.addEventListener("beforetoggle", hide);
+}
+
 export function activate(api) {
   const bottom = document.querySelector("[data-shell-bottom]");
   if (!bottom) throw new Error("当前 Web 布局没有底部区域");
   const { container: root } = api.dom.mount(bottom);
   root.className = "git-wb gw-closed";
   root.innerHTML = layout();
+  setupTooltips(root, api.signal);
   const find = (selector) => root.querySelector(selector);
   const action = (id) => find('[data-act="' + id + '"]');
   const status = find(".gw-status");
@@ -725,7 +756,7 @@ export function activate(api) {
           if (cur) cur.outerHTML = icon("Copy", size);
         }, 1100);
       } catch (error) {
-        btn.title = "复制失败：" + error.message;
+        notify("复制失败：" + error.message);
       }
     });
     const context = setupContext(api, {
